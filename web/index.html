@@ -46,6 +46,7 @@
     --c-temp:  #f0a45c;  --c-temp2:  #f7c88f;  --c-temp-soft:  rgba(240,164,92,0.13);
     --c-press: #6b9bff;  --c-press2: #9dc0ff;  --c-press-soft: rgba(107,155,255,0.13);
     --c-fc:    #5cc389;  --c-fc2:    #8fdcb1;  --c-fc-soft:    rgba(92,195,137,0.13);
+    --c-hum:   #4fc3c8;  --c-hum2:   #8ce2e6;  --c-hum-soft:   rgba(79,195,200,0.13);
 
     /* Заливка плашки метрики: концы градиента. Отдельно от --c-*, потому что
        те — акцент (иконка, единица, среднее), а этими залит весь фон, и брать
@@ -55,6 +56,7 @@
     --g-temp:  #6d3d18;  --g-temp2:  #b57431;
     --g-press: #1e3468;  --g-press2: #3a63b8;
     --g-fc:    #174c38;  --g-fc2:    #2f875f;
+    --g-hum:   #124f55;  --g-hum2:   #2b8d96;
     --g-clock: #1d2450;  --g-clock2: #3c4a93;
 
     /* Цвет линии спарклайна. Отдельно от цвета метрики: плашка залита, и
@@ -100,12 +102,14 @@
     --c-temp:  #8b7ae8;  --c-temp2:  #b3a6f2;  --c-temp-soft:  rgba(139,122,232,0.16);
     --c-press: #35b3dd;  --c-press2: #3fd2c4;  --c-press-soft: rgba(53,179,221,0.16);
     --c-fc:    #f3a337;  --c-fc2:    #f8d449;  --c-fc-soft:    rgba(243,163,55,0.16);
+    --c-hum:   #3fb88a;  --c-hum2:   #7ad9b4;  --c-hum-soft:   rgba(63,184,138,0.16);
 
     /* В светлой теме заливка и есть акцентный цвет — он там достаточно
        светлый, чтобы белый текст на нём читался. */
     --g-temp:  var(--c-temp);   --g-temp2:  var(--c-temp2);
     --g-press: var(--c-press);  --g-press2: var(--c-press2);
     --g-fc:    var(--c-fc);     --g-fc2:    var(--c-fc2);
+    --g-hum:   var(--c-hum);    --g-hum2:   var(--c-hum2);
     --g-clock: #5f57cf;         --g-clock2: #8a7bec;
 
     --s-line: rgba(255,255,255,0.92);
@@ -226,6 +230,7 @@
   .m-temp  { --g: var(--g-temp);  --g2: var(--g-temp2);  }
   .m-press { --g: var(--g-press); --g2: var(--g-press2); }
   .m-fc    { --g: var(--g-fc);    --g2: var(--g-fc2);    }
+  .m-hum   { --g: var(--g-hum);   --g2: var(--g-hum2);   }
   .clock-card { --g: var(--g-clock); --g2: var(--g-clock2); }
 
   .metric-card .m-title, .metric-card .spark-label,
@@ -340,6 +345,7 @@
   .m-temp  { --c: var(--c-temp);  --c2: var(--c-temp2);  --c-soft: var(--c-temp-soft);  }
   .m-press { --c: var(--c-press); --c2: var(--c-press2); --c-soft: var(--c-press-soft); }
   .m-fc    { --c: var(--c-fc);    --c2: var(--c-fc2);    --c-soft: var(--c-fc-soft);    }
+  .m-hum   { --c: var(--c-hum);   --c2: var(--c-hum2);   --c-soft: var(--c-hum-soft);   }
 
   .m-head { position: relative; display: flex; align-items: center; gap: 9px; }
   .m-head .chevron { margin-left: auto; }
@@ -753,6 +759,15 @@
       </div>
     </div>
 
+    <!-- Влажность (AHT20). Без Min/Avg/Max и графика: история на устройстве
+         её не копит, а в браузере статистика хранится только для трёх рядов. -->
+    <div class="card accented metric-card m-hum" id="card-hum">
+      <div class="m-head toggle" onclick="toggleCard('card-hum')"><span class="m-icon">💧</span><span class="m-title">Humidity</span><span class="chevron">▾</span></div>
+      <div class="m-value"><span id="mh-val">—</span><span class="m-unit">%</span></div>
+      <div class="m-desc" id="mh-desc">Relative humidity (AHT20)</div>
+      <div class="pill" id="mh-pill"><span class="pill-dot"></span><span id="mh-pill-txt">—</span></div>
+    </div>
+
   </div>
 
   <!-- ── Секундомер ── -->
@@ -997,7 +1012,7 @@
       <div class="chip-item"><span class="chip-key">WiFi</span><span class="chip-val">WiFi 6 (2.4 GHz)</span></div>
       <div class="chip-item"><span class="chip-key">Bluetooth</span><span class="chip-val">BLE 5 + Zigbee/Thread</span></div>
       <div class="chip-item"><span class="chip-key">Display</span><span class="chip-val">SSD1322 256x64 SPI</span></div>
-      <div class="chip-item"><span class="chip-key">Sensor</span><span class="chip-val">BMP280 I2C</span></div>
+      <div class="chip-item"><span class="chip-key">Sensor</span><span class="chip-val">AHT20 + BMP280 I2C</span></div>
     </div>
   </div>
 
@@ -1774,7 +1789,7 @@
   }
 
   // ── Приём данных: копим статистику и историю ─────────
-  let prevBmpValid = true, prevBatLow = false, prevForecast = -1, prevRamWarn = false;
+  let prevBmpValid = true, prevHumValid = true, prevBatLow = false, prevForecast = -1, prevRamWarn = false;
   let resetLogged  = false;
 
   function ingest(d) {
@@ -1817,6 +1832,11 @@
                d.bmp_valid ? 'BMP280 sensor online' : 'BMP280 not responding');
       prevBmpValid = d.bmp_valid;
     }
+    if (d.humidity_valid !== prevHumValid) {
+      logEvent(d.humidity_valid ? 'ok' : 'error',
+               d.humidity_valid ? 'AHT20 sensor online' : 'AHT20 not responding');
+      prevHumValid = d.humidity_valid;
+    }
     if (d.bat_valid) {
       if (d.bat_low && !prevBatLow) logEvent('warn', 'Battery low — ' + d.bat_pct + '% (' + d.bat_v.toFixed(2) + ' V)');
       if (!d.bat_low && prevBatLow) logEvent('ok', 'Battery back to normal — ' + d.bat_pct + '%');
@@ -1845,6 +1865,14 @@
     if (c <= 26) return ['Comfortable', 'good'];
     if (c <= 30) return ['Warm', 'warn'];
     return ['Hot', 'crit'];
+  }
+  // Комнатный комфорт по влажности: 30–60 % — норма, ниже сушит слизистые,
+  // выше — плесень и духота.
+  function humidityLevel(h) {
+    if (h < 30) return ['Dry', 'warn'];
+    if (h <= 60) return ['Comfortable', 'good'];
+    if (h <= 70) return ['Humid', 'warn'];
+    return ['Very humid', 'crit'];
   }
   function pressureLevel(p) {
     if (p < 1000) return ['Low', 'warn'];
@@ -1891,6 +1919,17 @@
     document.getElementById('chip-temp').textContent    = tempTxt(parseFloat(d.temp));
 
     updateSecBar(d.time);
+
+    // ── Влажность (AHT20) ──
+    // Своя ветка, а не часть bmp_valid: AHT20 и BMP280 отказывают независимо.
+    if (d.humidity_valid) {
+      document.getElementById('mh-val').textContent = d.humidity.toFixed(0);
+      const hl = humidityLevel(d.humidity);
+      setPill('mh-pill', 'mh-pill-txt', hl[0], hl[1]);
+    } else {
+      document.getElementById('mh-val').textContent = '—';
+      setPill('mh-pill', 'mh-pill-txt', 'No sensor', 'crit');
+    }
 
     // ── Метрики BMP280 ──
     if (d.bmp_valid) {

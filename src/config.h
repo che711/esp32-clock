@@ -50,10 +50,17 @@
 #define OLED_RST_PIN    21
 #define OLED_CS_PIN     22
 
-// ── BMP280 (I²C) ────────────────────────────────────────────
-#define BMP280_SDA_PIN  4
-#define BMP280_SCL_PIN  5
-#define BMP280_I2C_ADDR 0x76        // 0x76: SDO→GND | 0x77: SDO→VCC
+// ── Датчики на одной шине I²C: AHT20 (0x38) + BMP280 ─────────
+//   Модуль «AHT20 + BMP280» (16×16 мм): оба чипа на двух общих линиях, подтяжки
+//   на плате, питание только 3.3 В — своего стабилизатора нет.
+//   AHT20 даёт температуру и влажность, BMP280 — давление.
+#define I2C_SDA_PIN     4
+#define I2C_SCL_PIN     5
+//   Адрес BMP280 задаёт его вывод SDO: 0x76 (на GND) или 0x77 (на VCC). У
+//   разных партий таких модулей по-разному, а в описании лота не сказано, поэтому
+//   0 = прошивка пробует оба. Если адрес известен — впишите его, и лишней
+//   попытки на шине не будет. Адрес AHT20 фиксирован (0x38, aht20_calc.h).
+#define BMP280_I2C_ADDR 0
 //   Высота места установки над уровнем моря. Часы не ездят, поэтому это
 //   константа — и именно из неё считается QNH. Раньше было наоборот: высоту
 //   выводили из давления по стандартной атмосфере (SEA_LEVEL_HPA = 1013.25),
@@ -73,7 +80,9 @@
 //   Поправка переключается сразу, а датчик греется и остывает минутами, так
 //   что первые замеры после смены состояния экрана сдвинуты. Величина одна на
 //   все уровни яркости: замер был один.
-#define BMP280_SCREEN_HEAT_C 0.0f
+//   Мерили на BMP280. Теперь температуру даёт AHT20 с модуля: он стоит там же и
+//   греется так же, но величину стоит перемерить заново.
+#define SENSOR_SCREEN_HEAT_C 0.0f
 
 // ── Батарея 18650 ────────────────────────────────────────────
 //   BAT+ ──[100к]──●──[100к]── GND, точка ● → GPIO2 (ADC1).
@@ -239,6 +248,7 @@
 #define MQTT_TOPIC_STATE    "clock/weather/state"
 #define MQTT_TOPIC_TEMP     "clock/weather/temperature"
 #define MQTT_TOPIC_PRESSURE "clock/weather/pressure"
+#define MQTT_TOPIC_HUMIDITY "clock/weather/humidity"
 #define MQTT_TOPIC_QNH      "clock/weather/qnh"
 #define MQTT_TOPIC_BATTERY  "clock/weather/battery"
 #define MQTT_TOPIC_BAT_V    "clock/weather/battery_voltage"

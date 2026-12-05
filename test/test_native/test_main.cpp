@@ -6,6 +6,7 @@
 #include "../../src/battery_calc.h"
 #include "../../src/power_calc.h"
 #include "../../src/weather_calc.h"
+#include "../../src/aht20_calc.h"
 #include "../../src/history.h"
 #include "../../src/stopwatch.h"
 #include "../../src/origin_check.h"
@@ -1481,6 +1482,111 @@ void test_json_escape_worst_case_ssid_fits() {
 }
 
 // ─── Runner ───────────────────────────────────────────────
+
+// ─── AHT20: разбор ответа ─────────────────────────────────
+// Кадры посчитаны независимо от прошивки (скриптом, по формулам даташита):
+// 25 °C / 50 % RH → raw T = 0x60000, raw H = 0x80000; −10 °C / 80 % RH.
+static const uint8_t AHT_FRAME_25C_50RH[AHT20_FRAME_LEN] =
+    {0x1C, 0x80, 0x00, 0x06, 0x00, 0x00, 0x4E};
+static const uint8_t AHT_FRAME_M10C_80RH[AHT20_FRAME_LEN] =
+    {0x1C, 0xCC, 0xCC, 0xC3, 0x33, 0x33, 0xEC};
+
+void test_aht20_crc_reference_vector() {
+    // Проверочный вектор CRC-8 Sensirion (поли 0x31, старт 0xFF)
+    const uint8_t v[2] = {0xBE, 0xEF};
+    TEST_ASSERT_EQUAL_HEX8(0x92, aht20Crc8(v, 2));
+}
+
+void test_aht20_decode_room() {
+    Aht20Reading r{};
+    TEST_ASSERT_EQUAL((int)Aht20Result::Ok, (int)aht20Decode(AHT_FRAME_25C_50RH, r));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 25.0f, r.tempC);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 50.0f, r.humidityPct);
+}
+
+void test_aht20_decode_negative_temp() {
+    Aht20Reading r{};
+    TEST_ASSERT_EQUAL((int)Aht20Result::Ok, (int)aht20Decode(AHT_FRAME_M10C_80RH, r));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, -10.0f, r.tempC);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 80.0f, r.humidityPct);
+}
+
+void test_aht20_busy_wins_over_everything() {
+    // Бит занятости — раньше CRC: у занятого датчика данные ещё прошлые
+    uint8_t f[AHT20_FRAME_LEN];
+    memcpy(f, AHT_FRAME_25C_50RH, sizeof(f));
+    f[0] = 0x9C;
+    f[6] = 0x00;   // и CRC неверный
+    Aht20Reading r{-99.0f, -99.0f};
+    TEST_ASSERT_EQUAL((int)Aht20Result::Busy, (int)aht20Decode(f, r));
+    TEST_ASSERT_EQUAL_FLOAT(-99.0f, r.tempC);   // out не тронут
+}
+
+void test_aht20_bad_crc_rejected() {
+    uint8_t f[AHT20_FRAME_LEN];
+    memcpy(f, AHT_FRAME_25C_50RH, sizeof(f));
+    f[2] ^= 0x01;   // одиночный сбитый бит на шине
+    Aht20Reading r{-99.0f, -99.0f};
+    TEST_ASSERT_EQUAL((int)Aht20Result::BadCrc, (int)aht20Decode(f, r));
+    TEST_ASSERT_EQUAL_FLOAT(-99.0f, r.humidityPct);
+}
+
+void test_aht20_not_calibrated() {
+    uint8_t f[AHT20_FRAME_LEN] = {0x10, 0x80, 0x00, 0x06, 0x00, 0x00, 0};
+    f[6] = aht20Crc8(f, 6);   // CRC верный, калибровки нет
+    Aht20Reading r{};
+    TEST_ASSERT_EQUAL((int)Aht20Result::NotCalibrated, (int)aht20Decode(f, r));
+}
+
+void test_aht20_implausible_temp() {
+    // raw T = 0xFFFFF → +150 °C: вне паспорта, при верной CRC
+    uint8_t f[AHT20_FRAME_LEN] = {0x1C, 0x80, 0x00, 0x0F, 0xFF, 0xFF, 0};
+    f[6] = aht20Crc8(f, 6);
+    Aht20Reading r{};
+    TEST_ASSERT_EQUAL((int)Aht20Result::Implausible, (int)aht20Decode(f, r));
+}
+
+void test_aht20_humidity_stays_in_range() {
+    // Крайние сырые значения не выводят влажность за 0…100 %
+    uint8_t f[AHT20_FRAME_LEN] = {0x1C, 0xFF, 0xFF, 0xF6, 0x00, 0x00, 0};
+    f[6] = aht20Crc8(f, 6);
+    Aht20Reading r{};
+    TEST_ASSERT_EQUAL((int)Aht20Result::Ok, (int)aht20Decode(f, r));
+    TEST_ASSERT_TRUE(r.humidityPct <= 100.0f && r.humidityPct > 99.9f);
+    uint8_t z[AHT20_FRAME_LEN] = {0x1C, 0x00, 0x00, 0x06, 0x00, 0x00, 0};
+    z[6] = aht20Crc8(z, 6);
+    TEST_ASSERT_EQUAL((int)Aht20Result::Ok, (int)aht20Decode(z, r));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, r.humidityPct);
+}
+
+// ─── Влажность при сдвиге температуры ─────────────────────
+void test_saturation_vapor_known_points() {
+    // Таблицы Магнуса/Бака: 20 °C → 23.4 гПа, 0 °C → 6.11 гПа
+    TEST_ASSERT_FLOAT_WITHIN(0.3f, 23.4f, saturationVaporHPa(20.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.05f, 6.11f, saturationVaporHPa(0.0f));
+}
+
+void test_humidity_unchanged_without_offset() {
+    TEST_ASSERT_EQUAL_FLOAT(45.0f, humidityAtTemp(45.0f, 23.0f, 23.0f));
+}
+
+void test_humidity_rises_when_air_is_cooler_than_sensor() {
+    // Датчик нагрет панелью до 23.0, воздух 22.2: пара столько же, насыщение
+    // ниже — значит, относительная влажность воздуха выше показанной.
+    float rh = humidityAtTemp(45.0f, 23.0f, 22.2f);
+    TEST_ASSERT_TRUE(rh > 45.0f);
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 46.8f, rh);
+}
+
+void test_humidity_correction_is_reversible() {
+    float there = humidityAtTemp(40.0f, 25.0f, 22.0f);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 40.0f, humidityAtTemp(there, 22.0f, 25.0f));
+}
+
+void test_humidity_correction_clamped_to_100() {
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, humidityAtTemp(95.0f, 25.0f, 15.0f));
+}
+
 int main(int argc, char** argv) {
     (void)argc; (void)argv;
     UNITY_BEGIN();
@@ -1701,5 +1807,18 @@ int main(int argc, char** argv) {
     RUN_TEST(test_json_escape_exact_fit);
     RUN_TEST(test_json_escape_worst_case_ssid_fits);
 
+    RUN_TEST(test_aht20_crc_reference_vector);
+    RUN_TEST(test_aht20_decode_room);
+    RUN_TEST(test_aht20_decode_negative_temp);
+    RUN_TEST(test_aht20_busy_wins_over_everything);
+    RUN_TEST(test_aht20_bad_crc_rejected);
+    RUN_TEST(test_aht20_not_calibrated);
+    RUN_TEST(test_aht20_implausible_temp);
+    RUN_TEST(test_aht20_humidity_stays_in_range);
+    RUN_TEST(test_saturation_vapor_known_points);
+    RUN_TEST(test_humidity_unchanged_without_offset);
+    RUN_TEST(test_humidity_rises_when_air_is_cooler_than_sensor);
+    RUN_TEST(test_humidity_correction_is_reversible);
+    RUN_TEST(test_humidity_correction_clamped_to_100);
     return UNITY_END();
 }

@@ -48,12 +48,12 @@ void appUnlock() { xSemaphoreGive(appMutex); }
 static SemaphoreHandle_t loopWake = nullptr;
 static void wakeLoop() { if (loopWake) xSemaphoreGive(loopWake); }
 
-// Поправка на тепло панели (BMP280_SCREEN_HEAT_C в config.h). Берётся по
+// Поправка на тепло панели (SENSOR_SCREEN_HEAT_C в config.h). Берётся по
 // состоянию экрана в момент замера. HAS_DISPLAY проверяется отдельно: без
 // подпаянной панели displayIsOn() всё равно отвечает «горит», а греть
 // датчик нечему.
 static float sensorTempOffset() {
-    return (HAS_DISPLAY && displayIsOn()) ? -BMP280_SCREEN_HEAT_C : 0.0f;
+    return (HAS_DISPLAY && displayIsOn()) ? -SENSOR_SCREEN_HEAT_C : 0.0f;
 }
 
 // Точка истории кладётся ровно там, где датчик прочитан, — и только там.
@@ -577,7 +577,7 @@ void setup() {
     setCpuFrequencyMhz(80);
     Serial.printf("CPU @ %u MHz\n", (unsigned)getCpuFrequencyMhz());
 
-    // Датчик BMP280 и батарея
+    // Датчики AHT20 + BMP280 и батарея
     if (!sensorInit()) {
         for (int i = 0; i < 4; i++) { ledColor(20,0,0); delay(150); ledColor(0,0,0); delay(150); }
     }
@@ -669,7 +669,7 @@ void loop() {
     if (millis() - lastHb >= 5000) {
         lastHb = millis();
         Serial.printf("[hb] up=%lus wifi=%s ip=%s rssi=%d heap=%u clients=%u "
-                      "chip=%.1fC bmp=%.1fC p=%.0fhPa bat=%d%% v=%.2f adc=%umV pm=%s\n",
+                      "chip=%.1fC t=%.1fC rh=%.0f%% p=%.0fhPa bat=%d%% v=%.2f adc=%umV pm=%s\n",
                       (unsigned long)(millis() / 1000),
                       netConnected() ? "OK" : "DOWN",
                       localIP.length() ? localIP.c_str() : "-",
@@ -678,6 +678,7 @@ void loop() {
                       (unsigned)webApiClientCount(),
                       dieTempC(),
                       weather.valid ? weather.temperature : 0.0f,
+                      weather.humidityValid ? weather.humidity : -1.0f,
                       weather.valid ? weather.pressure : 0.0f,
                       battery.valid ? battery.percent : -1,
                       batteryRawVoltage(), (unsigned)batteryAdcMv(),

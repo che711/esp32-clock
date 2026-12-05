@@ -21,7 +21,7 @@
 void appLock();
 void appUnlock();
 
-extern SensorData  weather;      // последнее чтение BMP280
+extern SensorData  weather;      // последнее чтение AHT20 + BMP280
 extern BatteryData battery;
 extern Stopwatch   stopwatch;
 

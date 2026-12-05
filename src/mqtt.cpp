@@ -23,7 +23,7 @@ static unsigned long _lastReconnect = 0;
 static const char* DEV_JSON =
     "\"dev\":{\"ids\":[\"" MQTT_CLIENT_ID "\"],"
     "\"name\":\"Метеостанция\","
-    "\"mdl\":\"ESP32-C6-Zero + BMP280\","
+    "\"mdl\":\"ESP32-C6-Zero + AHT20/BMP280\","
     "\"mf\":\"DIY\"}";
 
 static void publishDiscoveryOne(const char* key, const char* name,
@@ -51,6 +51,8 @@ static void publishDiscoveryOne(const char* key, const char* name,
 static void publishDiscovery() {
     publishDiscoveryOne("temperature", "Температура", "temperature", "°C",
                         MQTT_TOPIC_TEMP);
+    publishDiscoveryOne("humidity", "Влажность", "humidity", "%",
+                        MQTT_TOPIC_HUMIDITY);
     publishDiscoveryOne("pressure", "Давление", "pressure", "hPa",
                         MQTT_TOPIC_PRESSURE);
     publishDiscoveryOne("qnh", "Давление (QNH)", "pressure", "hPa",
@@ -110,6 +112,12 @@ static void publishData(const SensorData& d, const BatteryData& bat) {
     snprintf(buf, sizeof(buf), "%.2f", d.temperature);
     mqttClient.publish(MQTT_TOPIC_TEMP, buf, false);
 
+    // Влажность — только если AHT20 ответил: «0 %» в графиках HA хуже дырки.
+    if (d.humidityValid) {
+        snprintf(buf, sizeof(buf), "%.1f", d.humidity);
+        mqttClient.publish(MQTT_TOPIC_HUMIDITY, buf, false);
+    }
+
     snprintf(buf, sizeof(buf), "%.2f", d.pressure);
     mqttClient.publish(MQTT_TOPIC_PRESSURE, buf, false);
 
@@ -129,21 +137,21 @@ static void publishData(const SensorData& d, const BatteryData& bat) {
 #endif
 
     // JSON payload в один топик (удобно для Node-RED / InfluxDB)
-    if (bat.valid) {
-        snprintf(buf, sizeof(buf),
-                 "{\"temperature\":%.2f,\"pressure\":%.2f,\"qnh\":%.2f,"
-                 "\"battery\":%u,\"battery_v\":%.2f}",
-                 d.temperature, d.pressure, d.pressureQnh,
-                 bat.percent, bat.voltage);
-    } else {
-        snprintf(buf, sizeof(buf),
-                 "{\"temperature\":%.2f,\"pressure\":%.2f,\"qnh\":%.2f}",
-                 d.temperature, d.pressure, d.pressureQnh);
-    }
+    int n = snprintf(buf, sizeof(buf),
+                     "{\"temperature\":%.2f,\"pressure\":%.2f,\"qnh\":%.2f",
+                     d.temperature, d.pressure, d.pressureQnh);
+    if (d.humidityValid && n > 0 && (size_t)n < sizeof(buf))
+        n += snprintf(buf + n, sizeof(buf) - n, ",\"humidity\":%.1f", d.humidity);
+    if (bat.valid && n > 0 && (size_t)n < sizeof(buf))
+        n += snprintf(buf + n, sizeof(buf) - n,
+                      ",\"battery\":%u,\"battery_v\":%.2f", bat.percent, bat.voltage);
+    if (n > 0 && (size_t)n < sizeof(buf))
+        snprintf(buf + n, sizeof(buf) - n, "}");
     mqttClient.publish(MQTT_TOPIC_STATE, buf, false);
 
-    Serial.printf("[MQTT] Опубликовано: T=%.2f°C P=%.2fгПа QNH=%.2fгПа\n",
-                  d.temperature, d.pressure, d.pressureQnh);
+    Serial.printf("[MQTT] Опубликовано: T=%.2f°C RH=%.1f%% P=%.2fгПа QNH=%.2fгПа\n",
+                  d.temperature, d.humidityValid ? d.humidity : -1.0f,
+                  d.pressure, d.pressureQnh);
 }
 
 // ── Публичный API ─────────────────────────────────────────────
