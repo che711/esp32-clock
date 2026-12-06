@@ -36,6 +36,22 @@ static const int DEGREE_W      = 9;    // кружок градуса после
 static const int SEP_GAP       = 8;    // воздух вокруг разделителя
 static const int TEMP_BASELINE = 42;   // выше часов: шрифт мельче, иначе висит низко
 
+// Два яруса левого поля — когда есть влажность. Цифры часов (logisoso46,
+// база 50) занимают строки 4..49, и ярусы вписаны ровно в них:
+// температура — строки 4..24, зазор 4, влажность — 29..49. Верх и низ
+// левого поля совпадают с верхом и низом часов, поэтому экран не выглядит
+// перекошенным.
+//
+// Оба яруса одним шрифтом, logisoso20 (цифры у него 21 строку, не 20).
+// Первый вариант был 26 над 16: влажность читалась как подпись к
+// температуре, а не как равноправное показание. Шрифт 22 дал бы зазор
+// в 2 строки — два числа сливались бы в один блок; 18 — зазор 10, но
+// цифры заметно мельче, чем позволяет поле.
+static const int TEMP2_BASELINE = 25;
+static const int HUM_BASELINE   = 50;  // вровень с базой часов
+static const int DROP_W         = 9;   // капелька: диск r=4 + острие над ним
+static const int DROP_GAP       = 3;   // от капельки до цифр
+
 // Геометрия поля ".mmm" последнего полного кадра; < 0 — нужен полный кадр.
 static int  swMsX = 0, swMsBoxX = -1, swMsBoxW = 0;
 // Текст последнего полного кадра целиком. До часа по нему сверяются первые
@@ -257,6 +273,35 @@ static void drawBattWarn(int xLeft, int avail) {
     u8g2.drawLine(x0 + 1, y0, x1,     y1);
 }
 
+// Нижний ярус левого поля: капелька и «45%».
+//
+// Капелька рисуется, а не берётся из шрифта: в наборах _tr её нет, а
+// подпись «RH» на 256×64 читалась бы как ещё одно число. Без значка
+// «45%» под температурой легко принять за заряд батареи — тот тоже в %.
+//
+// Блок центрируется по всей ширине поля, а не по avail, как цифры
+// температуры: у той справа висит кружок градуса, и её видимый центр как
+// раз приходится на середину поля. Центрируй влажность по avail — она
+// съехала бы на 4 px влево от температуры.
+static void drawHumidity(int xLeft, int fieldW) {
+    char hstr[6];
+    snprintf(hstr, sizeof(hstr), "%.0f%%", weather.humidity);   // 0..100 — зажато в humidityAtTemp
+
+    u8g2.setFont(u8g2_font_logisoso20_tr);   // тот же, что у температуры над ней
+    int hw = u8g2.getStrWidth(hstr);
+    int x  = xLeft + (fieldW - (DROP_W + DROP_GAP + hw)) / 2;
+
+    // Диск r=4 стоит на базе (нижняя строка 49 — как у цифр), острие на
+    // 11 строк выше центра диска: итого 16 из 21 строки цифр. Значок ниже
+    // цифр — чтобы главным в ярусе оставалось число, а не капля.
+    int cx = x + DROP_W / 2;
+    int cy = HUM_BASELINE - 5;
+    u8g2.drawDisc(cx, cy, 4);
+    u8g2.drawTriangle(cx, cy - 11, cx - 4, cy, cx + 4, cy);
+
+    u8g2.drawStr(x + DROP_W + DROP_GAP, HUM_BASELINE, hstr);
+}
+
 // Фаза мигания знака разряда — общая для крупного знака и иконки в строке
 // статуса: если бы они мигали вразнобой, это читалось бы как неисправность
 // экрана, а не как тревога. Секунду кадра берём из time(), а не из millis():
@@ -431,26 +476,37 @@ void displayDraw() {
             // выглядело бы как перескок между двумя показаниями.
             if (battWarnPhaseOn()) drawBattWarn(CLOCK_MARGIN, leftW);
         } else {
+            // Без влажности (AHT20 молчит) — прежняя раскладка в один ярус:
+            // отказ одного датчика не должен перекраивать экран и оставлять
+            // под температурой пустую дыру или «--%».
+            bool twoTier = weather.humidityValid;
+
             // Знак градуса — кружком: в наборе _tr символа ° нет.
             char tstr[8];
             displayTempText(tstr, sizeof(tstr));
 
-            int th = 32;
-            u8g2.setFont(u8g2_font_logisoso32_tr);
+            const uint8_t* font      = twoTier ? u8g2_font_logisoso20_tr : u8g2_font_logisoso32_tr;
+            const uint8_t* fontSmall = twoTier ? u8g2_font_logisoso18_tr : u8g2_font_logisoso26_tr;
+            int base = twoTier ? TEMP2_BASELINE : TEMP_BASELINE;
+
+            int th = twoTier ? 21 : 32;
+            u8g2.setFont(font);
             int tw = u8g2.getStrWidth(tstr);
             if (tw > avail && weather.valid) {         // "-12.3" шире плюсовой:
                 snprintf(tstr, sizeof(tstr), "%.0f", weather.temperature);
                 tw = u8g2.getStrWidth(tstr);           // сперва жертвуем десятыми
             }
             if (tw > avail) {                          // и только потом размером
-                th = 26;
-                u8g2.setFont(u8g2_font_logisoso26_tr);
+                th = twoTier ? 18 : 26;
+                u8g2.setFont(fontSmall);
                 tw = u8g2.getStrWidth(tstr);
             }
 
             int xT = CLOCK_MARGIN + (avail - tw) / 2;
-            u8g2.drawStr(xT, TEMP_BASELINE, tstr);
-            u8g2.drawCircle(xT + tw + 4, TEMP_BASELINE - th + 4, 3);   // ° у верха цифр
+            u8g2.drawStr(xT, base, tstr);
+            u8g2.drawCircle(xT + tw + 4, base - th + 4, 3);   // ° у верха цифр
+
+            if (twoTier) drawHumidity(CLOCK_MARGIN, leftW);
         }
 
         u8g2.drawHLine(0, 53, 256);
