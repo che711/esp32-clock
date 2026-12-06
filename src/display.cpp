@@ -38,14 +38,18 @@ static const int TEMP_BASELINE = 42;   // выше часов: шрифт мел
 
 // Два яруса левого поля — когда есть влажность. Цифры часов (logisoso46,
 // база 50) занимают строки 4..49, и ярусы вписаны ровно в них:
-// температура logisoso26 — строки 4..29, зазор 4, влажность logisoso16 —
-// 34..49. Верх и низ левого поля совпадают с верхом и низом часов, поэтому
-// экран не выглядит перекошенным. Температуру пришлось ужать с 32 до 26:
-// при 32 под влажность оставалось 10 строк — это уже мелкий шрифт строки
-// статуса, а не отдельное поле.
-static const int TEMP2_BASELINE = 30;
+// температура — строки 4..24, зазор 4, влажность — 29..49. Верх и низ
+// левого поля совпадают с верхом и низом часов, поэтому экран не выглядит
+// перекошенным.
+//
+// Оба яруса одним шрифтом, logisoso20 (цифры у него 21 строку, не 20).
+// Первый вариант был 26 над 16: влажность читалась как подпись к
+// температуре, а не как равноправное показание. Шрифт 22 дал бы зазор
+// в 2 строки — два числа сливались бы в один блок; 18 — зазор 10, но
+// цифры заметно мельче, чем позволяет поле.
+static const int TEMP2_BASELINE = 25;
 static const int HUM_BASELINE   = 50;  // вровень с базой часов
-static const int DROP_W         = 7;   // капелька: диск r=3 + острие над ним
+static const int DROP_W         = 9;   // капелька: диск r=4 + острие над ним
 static const int DROP_GAP       = 3;   // от капельки до цифр
 
 // Геометрия поля ".mmm" последнего полного кадра; < 0 — нужен полный кадр.
@@ -283,17 +287,17 @@ static void drawHumidity(int xLeft, int fieldW) {
     char hstr[6];
     snprintf(hstr, sizeof(hstr), "%.0f%%", weather.humidity);   // 0..100 — зажато в humidityAtTemp
 
-    u8g2.setFont(u8g2_font_logisoso16_tr);
+    u8g2.setFont(u8g2_font_logisoso20_tr);   // тот же, что у температуры над ней
     int hw = u8g2.getStrWidth(hstr);
     int x  = xLeft + (fieldW - (DROP_W + DROP_GAP + hw)) / 2;
 
-    // Диск r=3 стоит на базе (нижняя строка 49 — как у цифр), острие на
-    // 8 строк выше центра диска: итого 12 из 16 строк цифр. Значок ниже
+    // Диск r=4 стоит на базе (нижняя строка 49 — как у цифр), острие на
+    // 11 строк выше центра диска: итого 16 из 21 строки цифр. Значок ниже
     // цифр — чтобы главным в ярусе оставалось число, а не капля.
     int cx = x + DROP_W / 2;
-    int cy = HUM_BASELINE - 4;
-    u8g2.drawDisc(cx, cy, 3);
-    u8g2.drawTriangle(cx, cy - 8, cx - 3, cy, cx + 3, cy);
+    int cy = HUM_BASELINE - 5;
+    u8g2.drawDisc(cx, cy, 4);
+    u8g2.drawTriangle(cx, cy - 11, cx - 4, cy, cx + 4, cy);
 
     u8g2.drawStr(x + DROP_W + DROP_GAP, HUM_BASELINE, hstr);
 }
@@ -481,11 +485,11 @@ void displayDraw() {
             char tstr[8];
             displayTempText(tstr, sizeof(tstr));
 
-            const uint8_t* font      = twoTier ? u8g2_font_logisoso26_tr : u8g2_font_logisoso32_tr;
-            const uint8_t* fontSmall = twoTier ? u8g2_font_logisoso22_tr : u8g2_font_logisoso26_tr;
+            const uint8_t* font      = twoTier ? u8g2_font_logisoso20_tr : u8g2_font_logisoso32_tr;
+            const uint8_t* fontSmall = twoTier ? u8g2_font_logisoso18_tr : u8g2_font_logisoso26_tr;
             int base = twoTier ? TEMP2_BASELINE : TEMP_BASELINE;
 
-            int th = twoTier ? 26 : 32;
+            int th = twoTier ? 21 : 32;
             u8g2.setFont(font);
             int tw = u8g2.getStrWidth(tstr);
             if (tw > avail && weather.valid) {         // "-12.3" шире плюсовой:
@@ -493,7 +497,7 @@ void displayDraw() {
                 tw = u8g2.getStrWidth(tstr);           // сперва жертвуем десятыми
             }
             if (tw > avail) {                          // и только потом размером
-                th = twoTier ? 22 : 26;
+                th = twoTier ? 18 : 26;
                 u8g2.setFont(fontSmall);
                 tw = u8g2.getStrWidth(tstr);
             }
