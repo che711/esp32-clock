@@ -65,7 +65,8 @@ static void historyPush(uint32_t nowMs) {
     // замера реальной ёмкости окна (BATTERY_USABLE_MAH в config.h).
     trendHistory.push(nowMs, weather.valid, weather.temperature,
                       weather.pressure, weather.pressureTrend,
-                      battery.valid ? battery.voltage : NAN);
+                      battery.valid ? battery.voltage : NAN,
+                      weather.humidityValid ? weather.humidity : NAN);
 }
 
 // Когда в следующий раз мерить (schedule_calc.h)
