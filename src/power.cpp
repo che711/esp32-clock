@@ -123,7 +123,7 @@ void powerEnableLightSleep() {
 #if HAS_DISPLAY
         OLED_CLK_PIN, OLED_DIN_PIN, OLED_DC_PIN, OLED_RST_PIN, OLED_CS_PIN,
 #endif
-        BMP280_SDA_PIN, BMP280_SCL_PIN, LED_PIN,
+        I2C_SDA_PIN, I2C_SCL_PIN, LED_PIN,
     };
     for (int pin : KEEP_AWAKE_PINS) gpio_sleep_sel_dis((gpio_num_t)pin);
 

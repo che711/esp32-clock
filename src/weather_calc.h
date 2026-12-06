@@ -7,7 +7,7 @@
 //
 //  Без Arduino и без обращений к железу: всё, что здесь лежит,
 //  собирается нативно и покрыто тестами (test/test_native).
-//  Работа с BMP280 — в sensor.cpp.
+//  Работа с датчиками (AHT20, BMP280) — в sensor.cpp.
 // ============================================================
 
 // История давления для расчёта тренда:
@@ -30,6 +30,23 @@ inline float pressureToQnh(float hPa, float tempC, float altitudeM) {
 // Плотность сухого воздуха: ρ = P / (R * T), R_specific = 287.05 Дж/(кг·К)
 inline float airDensityOf(float hPa, float tempC) {
     return (hPa * 100.0f) / (287.05f * (tempC + 273.15f));
+}
+
+// Давление насыщенного пара, гПа — формула Магнуса (−45…60 °C, ошибка < 0.1 %).
+inline float saturationVaporHPa(float tempC) {
+    return 6.112f * expf(17.62f * tempC / (243.12f + tempC));
+}
+
+// Относительная влажность при другой температуре. Датчик меряет RH там, где
+// он стоит; если мы сдвигаем температуру (поправка на нагрев от панели),
+// влажность сдвигается вместе с ней: абсолютное содержание пара то же, а
+// насыщение при другой температуре другое. Без этого поправка на температуру
+// давала бы пару «воздух 22 °C, влажность как при 23 °C».
+inline float humidityAtTemp(float rhPct, float fromTempC, float toTempC) {
+    float rh = rhPct * saturationVaporHPa(fromTempC) / saturationVaporHPa(toTempC);
+    if (rh < 0.0f)   rh = 0.0f;
+    if (rh > 100.0f) rh = 100.0f;
+    return rh;
 }
 
 // Отсев мусора с датчика: NaN и давление вне земного диапазона

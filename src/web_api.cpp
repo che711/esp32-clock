@@ -52,7 +52,7 @@ static std::atomic<uint32_t> requestCount{0};
 // Буфер снимка. Один на все три места, где он собирается, — иначе при
 // добавлении поля легко нарастить формат и забыть один из них: snprintf
 // обрежет строку молча, и дашборд получит JSON без закрывающей скобки.
-// Сейчас снимок занимает ~880 байт; запас — на длинный SSID и на пару
+// Сейчас снимок занимает ~920 байт; запас — на длинный SSID и на пару
 // будущих полей.
 static const size_t JSON_BUF = 1280;
 
@@ -227,6 +227,8 @@ static void buildJson(char* buf, size_t sz) {
         "\"pressure_mmhg\":%.1f,"
         "\"trend\":%.2f,"
         "\"forecast\":%d,"
+        "\"humidity_valid\":%s,"
+        "\"humidity\":%.1f,"
         "\"bat_valid\":%s,"
         "\"bat_pct\":%d,"
         "\"bat_v\":%.2f,"
@@ -273,6 +275,8 @@ static void buildJson(char* buf, size_t sz) {
         weather.pressureMmHg,
         weather.pressureTrend,
         (int)weather.forecastIcon,
+        weather.humidityValid ? "true" : "false",
+        weather.humidity,
         battery.valid ? "true" : "false",
         (int)battery.percent,
         battery.voltage,
@@ -416,18 +420,20 @@ static esp_err_t handleApiTime(httpd_req_t* req) {
 
 static esp_err_t handleApiWeather(httpd_req_t* req) {
     requestCount++;
-    char json[320];
+    char json[384];
     {
         AppGuard lock;
         snprintf(json, sizeof(json),
             "{\"valid\":%s,\"temperature\":%.2f,\"pressure\":%.2f,"
             "\"pressure_mmhg\":%.1f,\"qnh\":%.2f,"
             "\"air_density\":%.4f,\"trend\":%.2f,\"forecast\":%d,"
+            "\"humidity_valid\":%s,\"humidity\":%.1f,"
             "\"battery_valid\":%s,\"battery_pct\":%d,\"battery_v\":%.2f}",
             weather.valid ? "true" : "false",
             weather.temperature, weather.pressure, weather.pressureMmHg,
             weather.pressureQnh, weather.airDensity,
             weather.pressureTrend, (int)weather.forecastIcon,
+            weather.humidityValid ? "true" : "false", weather.humidity,
             battery.valid ? "true" : "false",
             (int)battery.percent, battery.voltage);
     }
