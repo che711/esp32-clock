@@ -19,7 +19,7 @@
 // ============================================================
 
 // 360 точек: в normal (чтение раз в минуту) это 6 часов, в eco
-// (раз в две) — 12. Точка занимает 20 байт, всё кольцо — 7.2 КБ.
+// (раз в две) — 12. Точка занимает 24 байта, всё кольцо — 8.6 КБ.
 #define TREND_HISTORY_SIZE 360
 
 struct TrendSample {
@@ -38,6 +38,12 @@ struct TrendSample {
     // «сколько мА·ч в окне 4.20…3.65 В» решается одним прогоном до отсечки,
     // а для него нужны и напряжение, и время, и то и другое уже тут.
     float    bat;       // В на банке, NAN — банки нет
+
+    // Влажность — со своим NAN, как и bat: AHT20 и BMP280 отказывают
+    // независимо (sensor.cpp), и молчащий барометр не повод терять
+    // показание гигрометра. Без этой колонки график влажности в дашборде
+    // начинался бы с нуля на каждой перезагрузке вкладки.
+    float    hum;       // % RH, NAN — AHT20 не ответил
 };
 
 struct TrendHistory {
@@ -45,16 +51,17 @@ struct TrendHistory {
     uint16_t    idx   = 0;   // слот СЛЕДУЮЩЕЙ записи
     uint16_t    count = 0;
 
-    // bv со значением по умолчанию: вызовы с пятью аргументами (тесты)
-    // кладут в точку «банки нет».
+    // bv и rh со значением по умолчанию: вызовы с пятью аргументами (тесты)
+    // кладут в точку «банки нет» и «влажности нет».
     void push(uint32_t nowMs, bool valid,
-              float t, float p, float tr, float bv = NAN) {
+              float t, float p, float tr, float bv = NAN, float rh = NAN) {
         TrendSample& s = pts[idx];
         s.stampMs = nowMs;
         s.temp    = valid ? t  : NAN;
         s.press   = valid ? p  : NAN;
         s.trend   = valid ? tr : NAN;
         s.bat     = bv;
+        s.hum     = rh;
         idx = (idx + 1) % TREND_HISTORY_SIZE;
         if (count < TREND_HISTORY_SIZE) count++;
     }

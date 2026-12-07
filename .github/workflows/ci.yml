@@ -16,7 +16,14 @@ jobs:
 
   test:
     name: Native Tests
-    runs-on: ubuntu-latest
+    # Образ закреплён, а не ubuntu-latest. Осенью 2026 latest переехал с 24.04
+    # на 26.04, вместе с ним apt стал ставить cppcheck новее 2.13, и test_lint
+    # упал на коде, который не менялся: у нового cppcheck свои style-проверки,
+    # а --error-exitcode=1 (scripts/lint.sh) делает падением любую из них.
+    # 24.04 — тот же cppcheck, что и у разработчика, так что линт в CI и
+    # локально отвечает одинаково. Переезд на 26.04 — отдельной правкой:
+    # поднять образ и разобрать новые замечания.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 
@@ -42,15 +49,22 @@ jobs:
       # статический анализ в CI не выполнялся бы вовсе. Отдельной работы
       # Lint больше нет — проверка живёт там же, где остальные тесты,
       # и запускается тем же scripts/lint.sh, что и локально.
+      # Версия — в лог: замечания cppcheck зависят от неё, и первым вопросом
+      # к упавшему test_lint будет «каким cppcheck смотрели».
       - name: Install cppcheck
-        run: sudo apt-get install -y cppcheck
+        run: |
+          sudo apt-get install -y cppcheck
+          cppcheck --version
 
       - name: Run native tests
         run: pio test -e native --verbose
 
   build:
     name: Build Firmware
-    runs-on: ubuntu-latest
+    # Тот же образ, что у test, и по той же причине: от него зависит Python,
+    # на котором стоит penv с pioarduino 6.1.19 (см. Install PlatformIO ниже).
+    # Сменить его вслепую — повторить историю с SCons, только с другой стороны.
+    runs-on: ubuntu-24.04
     needs: test
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

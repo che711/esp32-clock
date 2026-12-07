@@ -759,13 +759,23 @@
       </div>
     </div>
 
-    <!-- Влажность (AHT20). Без Min/Avg/Max и графика: история на устройстве
-         её не копит, а в браузере статистика хранится только для трёх рядов. -->
+    <!-- Влажность (AHT20). Устроена как давление: Min/Avg/Max, плашка и
+         график. Подпись «Relative humidity (AHT20)» ушла — её место занял
+         Min/Avg/Max, и карточка вышла той же высоты, что соседние. История
+         графика — из прошивки (ряд hum в /api/history), как у остальных. -->
     <div class="card accented metric-card m-hum" id="card-hum">
       <div class="m-head toggle" onclick="toggleCard('card-hum')"><span class="m-icon">💧</span><span class="m-title">Humidity</span><span class="chevron">▾</span></div>
       <div class="m-value"><span id="mh-val">—</span><span class="m-unit">%</span></div>
-      <div class="m-desc" id="mh-desc">Relative humidity (AHT20)</div>
+      <div class="mmm">
+        <div class="mmm-cell"><span class="mmm-key">Min</span><span class="mmm-val" id="mh-min">—</span></div>
+        <div class="mmm-cell"><span class="mmm-key">Avg</span><span class="mmm-val avg" id="mh-avg">—</span></div>
+        <div class="mmm-cell"><span class="mmm-key">Max</span><span class="mmm-val" id="mh-max">—</span></div>
+      </div>
       <div class="pill" id="mh-pill"><span class="pill-dot"></span><span id="mh-pill-txt">—</span></div>
+      <div class="spark-wrap">
+        <div class="spark-label"><span>Trend</span><span class="spark-range" id="spark-hum-range"></span></div>
+        <div id="spark-hum-box"><div class="spark-empty">collecting…</div></div>
+      </div>
     </div>
 
   </div>
@@ -1126,8 +1136,13 @@
   const STATS_SAVE_MS = 5000;   // запись синхронная, чаще раза в 5 с ни к чему
 
   function newStat()  { return { min: null, max: null, sum: 0, n: 0 }; }
+  // hum добавлен позже остальных. Ключ хранилища тот же (stats:v1):
+  // restoreStats() идёт по этому списку и ряда, которого в старой записи
+  // нет, просто не находит — влажность начнёт копиться с нуля, остальное
+  // восстановится как было.
   function newStats() { return { temp: newStat(), press: newStat(),
-                                 trend: newStat(), chip: newStat() }; }
+                                 trend: newStat(), chip: newStat(),
+                                 hum: newStat() }; }
 
   let stats       = newStats();
   let samples     = [];
@@ -1251,7 +1266,7 @@
   const SPARK_DRAW_MAX  = 120;     // точек на отрисовку (см. thin)
   const SPARK_REDRAW_MS = 5000;    // чаще перерисовывать нечего: точка раз в минуту
 
-  function newSeries() { return { temp: [], press: [], trend: [] }; }
+  function newSeries() { return { temp: [], press: [], trend: [], hum: [] }; }
   let series = newSeries();
 
   // Точка ряда: { t: метка времени, v: значение | null (датчик молчал) }
@@ -1285,7 +1300,8 @@
   function seedHistory(j) {
     if (!j || !j.n || !Array.isArray(j.age)) return 0;
     const now  = Date.now();
-    const cols = { temp: j.temp, press: j.press, trend: j.trend };
+    // hum у прошивки до него нет — ряд тогда просто пустой (Array.isArray ниже).
+    const cols = { temp: j.temp, press: j.press, trend: j.trend, hum: j.hum };
     const next = newSeries();
     let span = 0;
     Object.keys(next).forEach(function(k) {
@@ -1436,6 +1452,9 @@
     drawSpark('spark-temp-box',  series.temp,  sl, 0.5);
     drawSpark('spark-press-box', series.press, sl, 1.0);
     drawSpark('spark-fc-box',    series.trend, sl, 0.4);
+    // Минимальный размах 2 % — паспортная точность AHT20: колебания внутри
+    // неё — шум датчика, и растягивать их на всю высоту графика незачем.
+    drawSpark('spark-hum-box',   series.hum,   sl, 2.0);
   }
 
   function cssVar(name) {
@@ -1803,6 +1822,11 @@
       pushPoint(series.press, d.pressure, now);
       pushPoint(series.trend, d.trend,    now);
     }
+    // Отдельно от bmp_valid: AHT20 и BMP280 отказывают независимо.
+    if (d.humidity_valid) {
+      pushStat(stats.hum, d.humidity);
+      pushPoint(series.hum, d.humidity, Date.now());
+    }
     const chip = parseFloat(d.temp);
     if (!isNaN(chip)) pushStat(stats.chip, chip);
 
@@ -1814,6 +1838,7 @@
       bmp_temp: d.bmp_valid ? +d.bmp_temp.toFixed(2) : null,
       pressure: d.bmp_valid ? +d.pressure.toFixed(2) : null,
       trend:    d.bmp_valid ? +d.trend.toFixed(2)    : null,
+      humidity: d.humidity_valid ? +d.humidity.toFixed(1) : null,
       chip_temp: isNaN(chip) ? null : chip,
       rssi: d.rssi,
       ram_free: d.ram_free,
@@ -1922,12 +1947,18 @@
 
     // ── Влажность (AHT20) ──
     // Своя ветка, а не часть bmp_valid: AHT20 и BMP280 отказывают независимо.
+    // Min/Avg/Max — целыми, как и само число: десятые при паспортных ±2 %
+    // только мельтешили бы.
     if (d.humidity_valid) {
       document.getElementById('mh-val').textContent = d.humidity.toFixed(0);
+      document.getElementById('mh-min').textContent = numTxt(stats.hum.min, 0);
+      document.getElementById('mh-avg').textContent = numTxt(avg(stats.hum), 0);
+      document.getElementById('mh-max').textContent = numTxt(stats.hum.max, 0);
       const hl = humidityLevel(d.humidity);
       setPill('mh-pill', 'mh-pill-txt', hl[0], hl[1]);
     } else {
-      document.getElementById('mh-val').textContent = '—';
+      ['mh-val','mh-min','mh-avg','mh-max']
+        .forEach(id => { document.getElementById(id).textContent = '—'; });
       setPill('mh-pill', 'mh-pill-txt', 'No sensor', 'crit');
     }
 
@@ -1959,8 +1990,6 @@
         d.trend > 0.5 ? 'Pressure rising — conditions improving'
       : d.trend < -0.5 ? 'Pressure falling — weather may turn'
       : 'Barometric change over the last hour';
-
-      drawSparks(false);
     } else {
       ['mt-val','mt-min','mt-avg','mt-max','mp-val','mp-min','mp-avg','mp-max','mf-val']
         .forEach(id => { document.getElementById(id).textContent = '—'; });
@@ -1968,6 +1997,10 @@
       setPill('mp-pill', 'mp-pill-txt', 'No sensor', 'crit');
       setPill('mf-pill', 'mf-pill-txt', 'No sensor', 'crit');
     }
+    // Вне ветки BMP280: пока вызов стоял внутри неё, график влажности
+    // замирал бы вместе с отказом барометра, хотя AHT20 мерит дальше.
+    // Перерисовка и так прорежена до SPARK_REDRAW_MS.
+    drawSparks(false);
 
     // ── Батарея ──
     // Плитка не прячется никогда, даже когда банки нет. Исчезающая плитка
@@ -2120,12 +2153,15 @@
         const num = function(col, i) {
           return (Array.isArray(col) && typeof col[i] === 'number') ? col[i] : '';
         };
-        const rows = ['time,age_s,temp_c,pressure_hpa,trend_hpa_h,battery_v'];
+        // humidity_pct — последней колонкой: таблицы, собранные по прежней
+        // выгрузке, читают колонки по номеру, и вставка в середину их сдвинула бы.
+        const rows = ['time,age_s,temp_c,pressure_hpa,trend_hpa_h,battery_v,humidity_pct'];
         for (let i = 0; i < n; i++) {
           const age = num(j.age, i);
           rows.push([
             new Date(now - (age || 0) * 1000).toISOString(), age,
-            num(j.temp, i), num(j.press, i), num(j.trend, i), num(j.bat, i)
+            num(j.temp, i), num(j.press, i), num(j.trend, i), num(j.bat, i),
+            num(j.hum, i)
           ].join(','));
         }
         download('esp32-clock-' + stamp() + '.csv', 'text/csv', rows.join('\n'));
@@ -2147,7 +2183,8 @@
         temp:  { min: stats.temp.min,  avg: avg(stats.temp),  max: stats.temp.max,  unit: 'C' },
         press: { min: stats.press.min, avg: avg(stats.press), max: stats.press.max, unit: 'hPa' },
         trend: { min: stats.trend.min, avg: avg(stats.trend), max: stats.trend.max, unit: 'hPa/h' },
-        chip:  { min: stats.chip.min,  avg: avg(stats.chip),  max: stats.chip.max,  unit: 'C' }
+        chip:  { min: stats.chip.min,  avg: avg(stats.chip),  max: stats.chip.max,  unit: 'C' },
+        hum:   { min: stats.hum.min,   avg: avg(stats.hum),   max: stats.hum.max,   unit: '%' }
       },
       samples: samples
     };
