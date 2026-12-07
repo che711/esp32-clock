@@ -63,8 +63,14 @@ static void historyPush(uint32_t nowMs) {
     // Напряжение банки едет в той же точке: это единственный журнал разряда,
     // который переживает закрытую вкладку, и из него же берётся кривая для
     // замера реальной ёмкости окна (BATTERY_USABLE_MAH в config.h).
-    trendHistory.push(nowMs, weather.valid, weather.temperature,
-                      weather.pressure, weather.pressureTrend,
+    //
+    // Температура и давление — каждое по своему признаку: при молчащем
+    // BMP280 температуру даёт AHT20, и дыры в её ряду быть не должно. Флаг
+    // push() поэтому всегда true, а «нет данных» едет NAN-ом в самом поле.
+    trendHistory.push(nowMs, true,
+                      weather.tempValid ? weather.temperature   : NAN,
+                      weather.valid     ? weather.pressure      : NAN,
+                      weather.valid     ? weather.pressureTrend : NAN,
                       battery.valid ? battery.voltage : NAN,
                       weather.humidityValid ? weather.humidity : NAN);
 }
@@ -170,8 +176,9 @@ void applyAutoBrightness() {
     // Две причины гасить экран, и подсветка вправе перебить только одну.
     bool battOk  = powerScreenBatteryOkNow();
     bool schedOk = !haveHour || powerScreenScheduleAllowsNow(hour);
-    // Утро — по тем же часам, что и ночное окно, но в любом режиме: у
-    // обычного окна нет, а зажигать экран утром ему как раз и положено.
+    // Утро — по тем же часам, что и ночное окно, но без исключения для
+    // замера: секундомер, шедший через 6:00, держал окно открытым, и фронта
+    // окна обычный режим не увидел бы, а зажигать экран утром ему положено.
     bool dayOk   = !haveHour
                 || hourInWindow(hour, POWER_NIGHT_OFF_HOUR, POWER_NIGHT_ON_HOUR);
 
@@ -293,21 +300,23 @@ void swStart() {
         powerApplyRadio();
 
         // Замер обязан быть виден, из какого бы режима и часа его ни начали.
-        // powerLoop() здесь, а не на следующем обороте цикла: он поднимает
-        // уровень до обычного (в том числе поверх ручной фиксации), а вместе
-        // с ним снимает ночное гашение экрана — иначе первые кадры уходили бы
-        // в темноту. screenSetPower() добирает случай, когда панель погасили
-        // руками кнопкой в дашборде.
+        // Ночное окно он снимает сам, пока идёт (powerScreenAllowed), но
+        // расписание погасило панель раньше — на паузе или в 22:00 — и само
+        // её не зажжёт до следующего тика, а в экономе не зажжёт вовсе.
+        // Поэтому screenSetPower() здесь: он же добирает случай, когда панель
+        // погасили руками кнопкой в дашборде. powerLoop() — здесь, а не на
+        // следующем обороте цикла: он поднимает уровень до обычного (в том
+        // числе поверх ручной фиксации) ради радио и утреннего автовключения.
         //
         // Ползунок яркости в нуле — единственное, чего это не перебивает:
         // screenSetPower() там откажет, и отсчёт останется только в браузере.
         // Ноль пользователь выставил руками, и молча переехать с него значило
         // бы соврать дашборду о яркости (см. displaySetPower).
         //
-        // Порядок важен: после powerLoop() режим уже «обычный», расписание
-        // экран не ограничивает, и screenSetPower() не заводит ночную
-        // подсветку на POWER_SCREEN_PEEK_MS — иначе она погасила бы панель
-        // через полминуты посреди отсчёта.
+        // Порядок важен: stopwatch.start() выше уже перевёл замер в RUNNING,
+        // расписание экран не ограничивает, и screenSetPower() не заводит
+        // ночную подсветку на POWER_SCREEN_PEEK_MS — иначе она погасила бы
+        // панель через полминуты посреди отсчёта.
         powerLoop();
         screenSetPower(true);
         wakeLoop();
@@ -418,13 +427,23 @@ static void updateWeather() {
 
     // Погоду спрашиваем редко: температура и давление за минуту никуда
     // не убегут, а каждый опрос I²C — это работа шины и ядра.
-    if (sensorClock.due(now, clockMinute(), powerSensorIntervalMs())) {
-        weather = sensorRead(sensorTempOffset());
-        historyPush(now);
+    //
+    // Замер в два шага: здесь команда, а ответ AHT20 забирает sensorPoll()
+    // на одном из следующих оборотов, когда пройдут его ~80 мс. Раньше их
+    // пережидали delay() прямо тут, под appLock.
+    if (sensorClock.due(now, clockMinute(), powerSensorIntervalMs()))
+        sensorStart();
+
+    SensorData fresh;
+    if (sensorPoll(sensorTempOffset(), &fresh)) {
+        weather = fresh;
+        historyPush(millis());
         // Вся индикация под профилем разом: в экономе она молчит, включая
         // аварийную. Гашение вынесено наверх функции — здесь остаётся только
         // зажигание, и ветка «эконом» больше не нужна.
         if (powerLedEnabled()) {
+            // Красный — по барометру: без него нет ни тренда, ни прогноза,
+            // и это поломка, даже когда температуру даёт AHT20.
             if (!weather.valid) {
                 ledColor(4, 0, 0);               // красный — ошибка датчика
                 ledBlinking = false;             // горит ровно, не мигок
@@ -446,6 +465,14 @@ static uint32_t loopPauseMs() {
     struct timeval tv;
     gettimeofday(&tv, nullptr);
     uint32_t pause = loopIdlePauseMs((uint32_t)(tv.tv_usec / 1000), LOOP_IDLE_MS);
+
+    // Ждём ответа AHT20 — просыпаемся к нему, а не к смене секунды: иначе
+    // показание опаздывало бы до секунды без всякой пользы.
+    if (sensorPending()) {
+        uint32_t wait = sensorWaitMs();
+        if (wait < 1) wait = 1;
+        if (wait < pause) pause = wait;
+    }
 
     if (ledBlinking) {
         uint32_t lit  = millis() - ledBlinkStart;
@@ -678,7 +705,7 @@ void loop() {
                       (unsigned)esp_get_free_heap_size(),
                       (unsigned)webApiClientCount(),
                       dieTempC(),
-                      weather.valid ? weather.temperature : 0.0f,
+                      weather.tempValid ? weather.temperature : 0.0f,
                       weather.humidityValid ? weather.humidity : -1.0f,
                       weather.valid ? weather.pressure : 0.0f,
                       battery.valid ? battery.percent : -1,

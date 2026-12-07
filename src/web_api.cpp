@@ -221,6 +221,7 @@ static void buildJson(char* buf, size_t sz) {
         "\"sw_ms\":%lu,"
         "\"sw_gen\":%lu,"
         "\"bmp_valid\":%s,"
+        "\"temp_valid\":%s,"
         "\"bmp_temp\":%.2f,"
         "\"bmp_temp_disp\":\"%s\","
         "\"pressure\":%.2f,"
@@ -269,6 +270,9 @@ static void buildJson(char* buf, size_t sz) {
         (unsigned long)stopwatch.elapsed(millis()),
         (unsigned long)stopwatch.gen,
         weather.valid ? "true" : "false",
+        // Температура — по своему признаку: при молчащем BMP280 её даёт
+        // AHT20. Имя bmp_temp историческое, источник давно не только BMP280.
+        weather.tempValid ? "true" : "false",
         weather.temperature,
         tempDisp,
         weather.pressure,
@@ -424,12 +428,14 @@ static esp_err_t handleApiWeather(httpd_req_t* req) {
     {
         AppGuard lock;
         snprintf(json, sizeof(json),
-            "{\"valid\":%s,\"temperature\":%.2f,\"pressure\":%.2f,"
+            "{\"valid\":%s,\"temp_valid\":%s,"
+            "\"temperature\":%.2f,\"pressure\":%.2f,"
             "\"pressure_mmhg\":%.1f,\"qnh\":%.2f,"
             "\"air_density\":%.4f,\"trend\":%.2f,\"forecast\":%d,"
             "\"humidity_valid\":%s,\"humidity\":%.1f,"
             "\"battery_valid\":%s,\"battery_pct\":%d,\"battery_v\":%.2f}",
             weather.valid ? "true" : "false",
+            weather.tempValid ? "true" : "false",
             weather.temperature, weather.pressure, weather.pressureMmHg,
             weather.pressureQnh, weather.airDensity,
             weather.pressureTrend, (int)weather.forecastIcon,

@@ -10,10 +10,17 @@
 //
 //  Два уровня. Эконом — режим по умолчанию: он ужимает то, что
 //  не видно на глаз (реже опрос датчика, тусклее экран, радио
-//  спит дольше между маячками), и ночью гасит экран по расписанию;
-//  зажигают его потом только кнопкой. Обычный включается, когда с
-//  устройством работают, — то есть на время секундомера, — и
-//  выключенный экран зажигает сам каждое утро.
+//  спит дольше между маячками); погашенный ночью экран зажигают
+//  потом только кнопкой. Обычный включается, когда с устройством
+//  работают, — то есть на время секундомера, — и выключенный экран
+//  зажигает сам каждое утро.
+//
+//  Ночное окно — общее для обоих уровней, профилю оно больше не
+//  принадлежит. Раньше его знал только эконом, и обычный уровень
+//  светил круглые сутки: выбранный в дашборде, он держал экран до
+//  утра, а поднятый секундомером на паузе — вообще без срока, сколько
+//  бы замер ни стоял забытым. Снимает окно теперь только идущий замер
+//  (powerScreenAllowed).
 //
 //  Третьим был «выживание»: он выключал Wi-Fi на исходе заряда.
 //  Убран намеренно. Экономил он около суток работы, но эти сутки
@@ -43,7 +50,6 @@ struct PowerProfile {
     uint32_t    sensorMs;        // период опроса BMP280 (батарея обновляется чаще)
     uint8_t     contrastPct;     // масштаб авто-яркости, % от штатной
     bool        led;             // мигок WS2812 на каждый опрос
-    bool        screenWindow;    // гасить экран вне рабочего окна
     bool        screenAutoOn;    // зажигать экран самим: утром и когда причина
                                  // гашения ушла; иначе только по кнопке
                                  // (screen_calc.h)
@@ -54,9 +60,9 @@ struct PowerProfile {
 
 inline const PowerProfile& powerProfile(PowerMode m) {
     static const PowerProfile P[2] = {
-        //  name       sensorMs  contrast  led    window  autoOn  listen  tx
-        { "normal",    60000UL,      100,  true,  false,  true,       1,  20 },
-        { "eco",      120000UL,       60,  false, true,   false,      5,  11 },
+        //  name       sensorMs  contrast  led    autoOn  listen  tx
+        { "normal",    60000UL,      100,  true,  true,       1,  20 },
+        { "eco",      120000UL,       60,  false, false,      5,  11 },
     };
     return P[m > POWER_ECO ? POWER_NORMAL : m];
 }
@@ -72,10 +78,10 @@ inline bool hourInWindow(int hour, int onHour, int offHour) {
 // Рабочий уровень: выбор пользователя, поправленный секундомером.
 //
 // Замер запускают, чтобы на него смотреть, поэтому он поднимает уровень до
-// обычного независимо от выбранного: зафиксированный эконом ночью держал бы
-// экран погашенным (профиль normal ночного окна не знает), а ужатое радио
-// задерживало бы команды из браузера. Пауза считается работой — замер не
-// окончен, и ронять связь посреди него незачем.
+// обычного независимо от выбранного: ужатое радио задерживало бы команды из
+// браузера. Ночное гашение экрана подъём уровня не снимает — это делает сам
+// идущий замер (powerScreenAllowed), а не уровень. Для уровня пауза считается
+// работой — замер не окончен, и ронять связь посреди него незачем.
 //
 // Сам выбор при этом не теряется: он остаётся в chosen и возвращается со
 // сбросом замера.
@@ -91,9 +97,18 @@ inline PowerMode powerEffectiveMode(PowerMode chosen, bool stopwatchActive) {
     return stopwatchActive ? POWER_NORMAL : chosen;
 }
 
-// Можно ли держать экран включённым. В обычном режиме — всегда.
-inline bool powerScreenAllowed(PowerMode m, int hour, int onHour, int offHour) {
-    if (!powerProfile(m).screenWindow) return true;
+// Можно ли держать экран включённым по часу: только в рабочем окне, в любом
+// уровне. Исключение одно — идущий замер: его запустили, чтобы на него
+// смотреть, и гасить отсчёт посреди ночи нельзя.
+//
+// Именно идущий, а не «не сброшенный». Раньше исключение давал уровень:
+// секундомер, не вернувшийся в IDLE, держал обычный профиль, а у того окна не
+// было. Пауза тоже не IDLE, и замер, оставленный на паузе вечером, светил
+// экраном до утра — так часы и не гасли в 22:00. На паузе отсчёт стоит,
+// смотреть на него незачем, а «Пуск» зажжёт панель заново (swStart).
+inline bool powerScreenAllowed(bool stopwatchRunning, int hour,
+                               int onHour, int offHour) {
+    if (stopwatchRunning) return true;
     return hourInWindow(hour, onHour, offHour);
 }
 
@@ -146,10 +161,11 @@ inline bool powerShouldWake(uint8_t pct, bool valid, uint8_t wakePct) {
 }
 
 // Оба условия сразу — для случая, когда час известен.
-inline bool powerScreenAllowedAt(PowerMode m, int hour, int onHour, int offHour,
+inline bool powerScreenAllowedAt(bool stopwatchRunning, int hour,
+                                 int onHour, int offHour,
                                  uint8_t pct, bool valid, uint8_t offPct) {
     if (!powerScreenBatteryOk(pct, valid, offPct)) return false;
-    return powerScreenAllowed(m, hour, onHour, offHour);
+    return powerScreenAllowed(stopwatchRunning, hour, onHour, offHour);
 }
 
 // Разбор имени режима для API: "normal" | "eco".

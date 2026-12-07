@@ -109,8 +109,10 @@ static void publishData(const SensorData& d, const BatteryData& bat) {
     char buf[192];
 
     // Отдельные топики (удобно для Home Assistant sensors)
-    snprintf(buf, sizeof(buf), "%.2f", d.temperature);
-    mqttClient.publish(MQTT_TOPIC_TEMP, buf, false);
+    if (d.tempValid) {
+        snprintf(buf, sizeof(buf), "%.2f", d.temperature);
+        mqttClient.publish(MQTT_TOPIC_TEMP, buf, false);
+    }
 
     // Влажность — только если AHT20 ответил: «0 %» в графиках HA хуже дырки.
     if (d.humidityValid) {
@@ -118,14 +120,18 @@ static void publishData(const SensorData& d, const BatteryData& bat) {
         mqttClient.publish(MQTT_TOPIC_HUMIDITY, buf, false);
     }
 
-    snprintf(buf, sizeof(buf), "%.2f", d.pressure);
-    mqttClient.publish(MQTT_TOPIC_PRESSURE, buf, false);
+    // Давление и QNH — только с живым BMP280, по той же причине, что и
+    // влажность: ноль в графике хуже дырки.
+    if (d.valid) {
+        snprintf(buf, sizeof(buf), "%.2f", d.pressure);
+        mqttClient.publish(MQTT_TOPIC_PRESSURE, buf, false);
 
-    // Публикуем QNH, а не высоту: высота — константа из config.h, слать её
-    // каждый цикл незачем, а приведённое к морю давление как раз меняется
-    // и сходится с METAR ближайшего аэропорта.
-    snprintf(buf, sizeof(buf), "%.2f", d.pressureQnh);
-    mqttClient.publish(MQTT_TOPIC_QNH, buf, false);
+        // Публикуем QNH, а не высоту: высота — константа из config.h, слать
+        // её каждый цикл незачем, а приведённое к морю давление как раз
+        // меняется и сходится с METAR ближайшего аэропорта.
+        snprintf(buf, sizeof(buf), "%.2f", d.pressureQnh);
+        mqttClient.publish(MQTT_TOPIC_QNH, buf, false);
+    }
 
 #if BATTERY_ENABLED
     if (bat.valid) {
@@ -136,10 +142,19 @@ static void publishData(const SensorData& d, const BatteryData& bat) {
     }
 #endif
 
-    // JSON payload в один топик (удобно для Node-RED / InfluxDB)
-    int n = snprintf(buf, sizeof(buf),
-                     "{\"temperature\":%.2f,\"pressure\":%.2f,\"qnh\":%.2f",
-                     d.temperature, d.pressure, d.pressureQnh);
+    // JSON payload в один топик (удобно для Node-RED / InfluxDB). Поля —
+    // только живых датчиков; mqttLoop() гарантирует, что жив хотя бы один,
+    // так что после «{» всегда идёт поле, и запятые ставятся перед каждым
+    // следующим.
+    int n = snprintf(buf, sizeof(buf), "{");
+    const char* sep = "";
+    if (d.tempValid && n > 0 && (size_t)n < sizeof(buf)) {
+        n += snprintf(buf + n, sizeof(buf) - n, "\"temperature\":%.2f", d.temperature);
+        sep = ",";
+    }
+    if (d.valid && n > 0 && (size_t)n < sizeof(buf))
+        n += snprintf(buf + n, sizeof(buf) - n,
+                      "%s\"pressure\":%.2f,\"qnh\":%.2f", sep, d.pressure, d.pressureQnh);
     if (d.humidityValid && n > 0 && (size_t)n < sizeof(buf))
         n += snprintf(buf + n, sizeof(buf) - n, ",\"humidity\":%.1f", d.humidity);
     if (bat.valid && n > 0 && (size_t)n < sizeof(buf))
@@ -150,8 +165,9 @@ static void publishData(const SensorData& d, const BatteryData& bat) {
     mqttClient.publish(MQTT_TOPIC_STATE, buf, false);
 
     Serial.printf("[MQTT] Опубликовано: T=%.2f°C RH=%.1f%% P=%.2fгПа QNH=%.2fгПа\n",
-                  d.temperature, d.humidityValid ? d.humidity : -1.0f,
-                  d.pressure, d.pressureQnh);
+                  d.tempValid ? d.temperature : 0.0f,
+                  d.humidityValid ? d.humidity : -1.0f,
+                  d.valid ? d.pressure : 0.0f, d.valid ? d.pressureQnh : 0.0f);
 }
 
 // ── Публичный API ─────────────────────────────────────────────
@@ -169,7 +185,9 @@ void mqttLoop(const SensorData& data, const BatteryData& bat) {
     if (!mqttReconnect()) return;
     mqttClient.loop();  // обслуживание keep-alive
 
-    if (!data.valid) return;
+    // Молчать — только когда молчат оба датчика: с умершим BMP280 AHT20
+    // по-прежнему даёт температуру и влажность, и терять их незачем.
+    if (!data.valid && !data.tempValid) return;
 
     unsigned long now = millis();
     if (now - _lastPublish >= MQTT_INTERVAL_MS) {

@@ -1647,7 +1647,9 @@
   function pmHint(k) {
     const sc = pmSched;
     if (k === 'normal') {
-      return 'Screen on day and night; switched off, it comes back by itself' +
+      return 'Screen off' +
+             (sc ? ' ' + hourTxt(sc.on) + '\u2013' + hourTxt(sc.off) : ' at night') +
+             ' and back on by itself' +
              (sc ? ' at ' + hourTxt(sc.off) + ', sensor every ' + everyTxt(sc.normalS) : ' in the morning') +
              ', radio at full power. The stopwatch switches here on its own and hands the level back on reset.';
     }
@@ -1660,7 +1662,7 @@
     }
     return '';
   }
-  const PM_PINNED_HINT = 'Stopwatch is running: the clock is held at normal so the count stays visible, and takes this level back on reset. ';
+  const PM_PINNED_HINT = 'Stopwatch is active: the clock is held at normal and takes this level back on reset. At night the screen stays on only while the count runs, not on pause. ';
 
   function _applyPowerModeUI() {
     // Под замером подсвечиваем выбранный уровень, а не рабочий: команду
@@ -1812,13 +1814,17 @@
   let resetLogged  = false;
 
   function ingest(d) {
+    // Температура — по temp_valid, а не bmp_valid: при молчащем BMP280 её
+    // даёт AHT20, и график с min/avg/max не должны вставать вместе с барометром.
+    if (d.temp_valid) {
+      pushStat(stats.temp, d.bmp_temp);
+      pushPoint(series.temp, d.bmp_temp, Date.now());
+    }
     if (d.bmp_valid) {
-      pushStat(stats.temp,  d.bmp_temp);
       pushStat(stats.press, d.pressure);
       pushStat(stats.trend, d.trend);
 
       const now = Date.now();
-      pushPoint(series.temp,  d.bmp_temp, now);
       pushPoint(series.press, d.pressure, now);
       pushPoint(series.trend, d.trend,    now);
     }
@@ -1835,7 +1841,7 @@
     samples.push({
       time: d.time,
       uptime: d.uptime,
-      bmp_temp: d.bmp_valid ? +d.bmp_temp.toFixed(2) : null,
+      bmp_temp: d.temp_valid ? +d.bmp_temp.toFixed(2) : null,
       pressure: d.bmp_valid ? +d.pressure.toFixed(2) : null,
       trend:    d.bmp_valid ? +d.trend.toFixed(2)    : null,
       humidity: d.humidity_valid ? +d.humidity.toFixed(1) : null,
@@ -1962,8 +1968,9 @@
       setPill('mh-pill', 'mh-pill-txt', 'No sensor', 'crit');
     }
 
-    // ── Метрики BMP280 ──
-    if (d.bmp_valid) {
+    // ── Температура ──
+    // Своя ветка, как и у влажности: при молчащем BMP280 её даёт AHT20.
+    if (d.temp_valid) {
       // Главное число — строкой с экрана часов, а не своим округлением
       // bmp_temp: в снимке он с сотыми, и второе округление расходилось с
       // экраном на десятую (25.05 → 25.1 при 25.0 на часах). В °F экрану
@@ -1975,7 +1982,14 @@
       document.getElementById('mt-max').textContent = tempTxt(stats.temp.max);
       const cf = comfort(d.bmp_temp);
       setPill('mt-pill', 'mt-pill-txt', cf[0], cf[1]);
+    } else {
+      ['mt-val','mt-min','mt-avg','mt-max']
+        .forEach(id => { document.getElementById(id).textContent = '—'; });
+      setPill('mt-pill', 'mt-pill-txt', 'No sensor', 'crit');
+    }
 
+    // ── Метрики BMP280 ──
+    if (d.bmp_valid) {
       document.getElementById('mp-val').textContent = d.pressure.toFixed(1);
       document.getElementById('mp-min').textContent = numTxt(stats.press.min, 1);
       document.getElementById('mp-avg').textContent = numTxt(avg(stats.press), 1);
@@ -1991,9 +2005,8 @@
       : d.trend < -0.5 ? 'Pressure falling — weather may turn'
       : 'Barometric change over the last hour';
     } else {
-      ['mt-val','mt-min','mt-avg','mt-max','mp-val','mp-min','mp-avg','mp-max','mf-val']
+      ['mp-val','mp-min','mp-avg','mp-max','mf-val']
         .forEach(id => { document.getElementById(id).textContent = '—'; });
-      setPill('mt-pill', 'mt-pill-txt', 'No sensor', 'crit');
       setPill('mp-pill', 'mp-pill-txt', 'No sensor', 'crit');
       setPill('mf-pill', 'mf-pill-txt', 'No sensor', 'crit');
     }
