@@ -79,3 +79,51 @@ inline Aht20Result aht20Decode(const uint8_t frame[AHT20_FRAME_LEN],
     out.humidityPct = h;
     return Aht20Result::Ok;
 }
+
+// ─── Замер в два шага ─────────────────────────────────────
+// Команда уходит на одном обороте loop(), ответ читается на одном из
+// следующих — не раньше readAtMs. Раньше между ними стоял delay(80) прямо
+// в loop(), под appLock: раз в одну-две минуты цикл и веб-сервер стояли
+// 80 мс, а секундомер на экране пропускал пару кадров. Пауза ничего не
+// делает — датчик мерит сам, — так что ждать её незачем на месте.
+//
+// Если датчик ответил «занят», чтение откладывается на retryMs, но не больше
+// busyRetries раз: дальше замер считается сорвавшимся, иначе зависший в
+// «занят» датчик держал бы замер вечно и следующий плановый не начался бы.
+//
+// Время сравнивается через знаковую разность, как и в остальных отсчётах,
+// чтобы ожидание переживало переполнение millis().
+struct Aht20Measure {
+    bool     active   = false;   // команда отправлена, ответ ещё не разобран
+    uint32_t readAtMs = 0;
+    uint8_t  busyLeft = 0;
+
+    void begin(uint32_t nowMs, uint32_t measureMs, uint8_t busyRetries) {
+        active   = true;
+        readAtMs = nowMs + measureMs;
+        busyLeft = busyRetries;
+    }
+
+    bool readDue(uint32_t nowMs) const {
+        return active && (int32_t)(nowMs - readAtMs) >= 0;
+    }
+
+    // Сколько ещё ждать до чтения, мс; 0 — пора (или замера нет). Нужно
+    // циклу, чтобы не проспать чтение до конца секунды.
+    uint32_t msLeft(uint32_t nowMs) const {
+        if (!active) return 0;
+        int32_t left = (int32_t)(readAtMs - nowMs);
+        return left > 0 ? (uint32_t)left : 0;
+    }
+
+    // Датчик ответил «занят». true — прочитать ещё раз через retryMs,
+    // false — попытки кончились, замер сорвался.
+    bool onBusy(uint32_t nowMs, uint32_t retryMs) {
+        if (busyLeft == 0) { active = false; return false; }
+        busyLeft--;
+        readAtMs = nowMs + retryMs;
+        return true;
+    }
+
+    void finish() { active = false; }
+};

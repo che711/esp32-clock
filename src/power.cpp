@@ -193,8 +193,9 @@ bool powerScreenBatteryOkNow() {
 bool powerScreenScheduleAllowsNow(int hour) {
     // Ночное окно осталось только за экраном: сам уровень от часа не зависит,
     // а подсветке разрешено гореть ровно в «не ночь» — границы те же,
-    // вывернутые.
-    return powerScreenAllowed(mode, hour,
+    // вывернутые. От уровня не зависит и окно — снимает его только идущий
+    // замер (почему не пауза — в powerScreenAllowed).
+    return powerScreenAllowed(stopwatch.running(), hour,
                               POWER_NIGHT_OFF_HOUR, POWER_NIGHT_ON_HOUR);
 }
 

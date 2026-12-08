@@ -8,21 +8,26 @@
 //  sensor.cpp — модуль AHT20 + BMP280 на одной шине I²C.
 //
 //  AHT20: температура и влажность. BMP280: давление (его температура нужна
-//  только как t_fine для компенсации давления, см. sensorRead).
-//  Отказы независимы: молчащий AHT20 не гасит давление, и наоборот
-//  молчащий BMP280 делает показание невалидным — без давления нет ни QNH,
-//  ни тренда, ни прогноза.
+//  как t_fine для компенсации давления и как запасная, см. finishRead).
+//  Отказы независимы: молчащий AHT20 не гасит давление, молчащий BMP280 —
+//  температуру и влажность. Без давления нет ни QNH, ни тренда, ни прогноза,
+//  и только это valid и говорит; температура живёт по своему tempValid.
+//
+//  Замер — в два шага (sensorStart / sensorPoll), см. Aht20Measure.
 // ============================================================
 
 static Adafruit_BMP280 bmp;
 static bool bmpInitialized = false;
 static bool ahtInitialized = false;
 
-// Датчик отвечает ~80 мс после команды замера (даташит). Опрос раз в минуту,
-// так что эта пауза в loop() раз в минуту — секундомер на экране пропускает
-// пару кадров, а сами миллисекунды считаются от millis() и не врут.
-#define AHT20_MEASURE_MS  80
-#define AHT20_BUSY_RETRY  4     // повторных чтений с паузой 10 мс, если занят
+// Датчик отвечает ~80 мс после команды замера (даташит). Ждём их уже не
+// delay() на месте, а между оборотами loop() (Aht20Measure в aht20_calc.h).
+#define AHT20_MEASURE_MS   80
+#define AHT20_BUSY_RETRY   4     // повторных чтений, если датчик ещё занят
+#define AHT20_BUSY_GAP_MS  10UL  // через сколько читать повторно
+
+static Aht20Measure ahtMeas;
+static bool         readPending = false;   // замер начат, результат не отдан
 
 // Кольцевой буфер для тренда давления (логика — в weather_calc.h)
 static PressureHistory history;
@@ -86,31 +91,41 @@ static bool ahtBegin() {
     return true;
 }
 
-// Один замер: команда, пауза, чтение, разбор. Причина отказа — в Serial.
-static bool ahtMeasure(Aht20Reading& out) {
+// Шаг первый: команда замера. false — датчик не ответил.
+static bool ahtTrigger() {
     const uint8_t trigger[3] = {0xAC, 0x33, 0x00};
     if (!ahtWrite(trigger, sizeof(trigger))) {
         Serial.println("[AHT20] Нет ответа на команду замера!");
         return false;
     }
-    delay(AHT20_MEASURE_MS);
+    ahtMeas.begin(millis(), AHT20_MEASURE_MS, AHT20_BUSY_RETRY);
+    return true;
+}
+
+// Что вышло из попытки прочитать ответ.
+enum class AhtPoll : uint8_t { Wait, Ok, Failed };
+
+// Шаг второй: чтение и разбор, если подошло время. Причина отказа — в Serial.
+static AhtPoll ahtCollect(Aht20Reading& out) {
+    const uint32_t now = millis();
+    if (!ahtMeas.readDue(now)) return AhtPoll::Wait;
 
     uint8_t frame[AHT20_FRAME_LEN];
-    for (uint8_t attempt = 0; attempt <= AHT20_BUSY_RETRY; attempt++) {
-        if (!ahtRead(frame, sizeof(frame))) {
-            Serial.println("[AHT20] Ответ не прочитан!");
-            return false;
-        }
-        const Aht20Result r = aht20Decode(frame, out);
-        if (r == Aht20Result::Ok) return true;
-        if (r != Aht20Result::Busy) {
-            Serial.printf("[AHT20] Плохой ответ (код %u)\n", (unsigned)r);
-            return false;
-        }
-        delay(10);
+    if (!ahtRead(frame, sizeof(frame))) {
+        ahtMeas.finish();
+        Serial.println("[AHT20] Ответ не прочитан!");
+        return AhtPoll::Failed;
     }
-    Serial.println("[AHT20] Замер не завершился!");
-    return false;
+    const Aht20Result r = aht20Decode(frame, out);
+    if (r == Aht20Result::Ok) { ahtMeas.finish(); return AhtPoll::Ok; }
+    if (r == Aht20Result::Busy) {
+        if (ahtMeas.onBusy(now, AHT20_BUSY_GAP_MS)) return AhtPoll::Wait;
+        Serial.println("[AHT20] Замер не завершился!");
+        return AhtPoll::Failed;
+    }
+    ahtMeas.finish();
+    Serial.printf("[AHT20] Плохой ответ (код %u)\n", (unsigned)r);
+    return AhtPoll::Failed;
 }
 
 bool sensorInit() {
@@ -129,33 +144,24 @@ bool sensorInit() {
     return bmpInitialized;
 }
 
-SensorData sensorRead(float tempOffsetC) {
+// Второй половине замера AHT20 уже не нужен: всё, что от него осталось, —
+// числа. BMP280 читается здесь же, а не в sensorStart(): его forced-замер на
+// ×1/×1 укладывается в единицы миллисекунд, и делить его на шаги незачем.
+static SensorData finishRead(float ahtT, float ahtH, float tempOffsetC) {
     SensorData data{};
 
     // ── AHT20: температура и влажность ───────────────────────
-    // Первым, чтобы влажность дожила до ответа и при молчащем BMP280.
-    // Тот же порядок действий, что у BMP280 ниже: нет датчика — ищем заново на
-    // каждом плановом замере, сбой замера — повод начать с поиска.
-    float ahtT = NAN, ahtH = NAN;
-    if (!ahtInitialized) {
-        ahtInitialized = ahtBegin();
-        if (ahtInitialized) Serial.println("[AHT20] Датчик на связи.");
-    }
-    if (ahtInitialized) {
-        Aht20Reading r;
-        if (ahtMeasure(r)) {
-            ahtT = r.tempC;
-            ahtH = r.humidityPct;
-        } else {
-            ahtInitialized = false;
-        }
-    }
-
-    // Влажность — к той же температуре, что и показание (поправка на панель
-    // входит и туда): см. humidityAtTemp. Кладём сразу, до BMP280, — его отказ
-    // ниже возвращает data раньше времени, и влажность должна в нём уцелеть.
-    if (!isnan(ahtT)) {
-        data.humidity      = humidityAtTemp(ahtH, ahtT, ahtT + tempOffsetC);
+    // Кладём сразу, до BMP280: его отказ ниже возвращает data раньше времени,
+    // а температура и влажность должны в нём уцелеть. Раньше уцелевала только
+    // влажность — valid был один на всё, и с умершим барометром экран писал
+    // «--» и «no sensor», MQTT молчал, а в истории была дыра при живом AHT20.
+    const bool haveAht = !isnan(ahtT);
+    if (haveAht) {
+        data.temperature   = ahtT + tempOffsetC;
+        data.tempValid     = true;
+        // Влажность — к той же температуре, что и показание (поправка на
+        // панель входит и туда): см. humidityAtTemp.
+        data.humidity      = humidityAtTemp(ahtH, ahtT, data.temperature);
         data.humidityValid = true;
     }
 
@@ -168,10 +174,7 @@ SensorData sensorRead(float tempOffsetC) {
     // возврат уже умеет показать («BMP280 sensor online»).
     if (!bmpInitialized) {
         bmpInitialized = bmpBegin();
-        if (!bmpInitialized) {
-            data.valid = false;
-            return data;
-        }
+        if (!bmpInitialized) return data;
         Serial.println("[BMP280] Датчик снова на связи.");
     }
 
@@ -179,7 +182,6 @@ SensorData sensorRead(float tempOffsetC) {
     // встаёт со сброшенными регистрами, и bmp.begin() заново читает и его
     // калибровку. Следующий плановый замер так и сделает.
     if (!bmp.takeForcedMeasurement()) {
-        data.valid = false;
         bmpInitialized = false;
         Serial.println("[BMP280] Измерение не завершилось!");
         return data;
@@ -197,20 +199,19 @@ SensorData sensorRead(float tempOffsetC) {
     // температуры воздуха, а не подогретого корпуса. Давление она не трогает —
     // компенсацию библиотека ведёт от t_fine, температуры самого кристалла,
     // по которой датчик калибровали на заводе.
-    const bool  haveAht = !isnan(ahtT);
-    const float tSensor = haveAht ? ahtT : tBmp;
-    const float t       = tSensor + tempOffsetC;
+    const float t = haveAht ? data.temperature : tBmp + tempOffsetC;
 
     // Мусор вместо чисел — тот же случай: отвалившийся датчик отвечает
     // единицами на шине, и из них выходит давление вне всякого диапазона.
+    // Температура AHT20 при этом остаётся: она пришла с другого чипа.
     if (!weatherPlausible(t, p)) {
-        data.valid = false;
         bmpInitialized = false;
         Serial.println("[BMP280] Некорректные данные!");
         return data;
     }
 
     data.temperature = t;
+    data.tempValid   = true;
     data.pressure    = p;
     data.valid       = true;
 
@@ -224,5 +225,53 @@ SensorData sensorRead(float tempOffsetC) {
     data.pressureTrend = history.trendPerHour();
     data.forecastIcon  = forecastFromTrend(data.pressureTrend, history.count);
 
+    return data;
+}
+
+void sensorStart() {
+    // Тот же порядок действий, что у BMP280: нет датчика — ищем заново на
+    // каждом плановом замере, сбой замера — повод начать с поиска.
+    if (!ahtInitialized) {
+        ahtInitialized = ahtBegin();
+        if (ahtInitialized) Serial.println("[AHT20] Датчик на связи.");
+    }
+    ahtMeas.finish();   // недочитанный прошлый замер не продолжаем
+    if (ahtInitialized && !ahtTrigger()) ahtInitialized = false;
+    readPending = true;
+}
+
+bool sensorPoll(float tempOffsetC, SensorData* out) {
+    if (!readPending) return false;
+
+    float ahtT = NAN, ahtH = NAN;
+    if (ahtMeas.active) {
+        Aht20Reading r;
+        switch (ahtCollect(r)) {
+        case AhtPoll::Wait:   return false;
+        case AhtPoll::Ok:     ahtT = r.tempC; ahtH = r.humidityPct; break;
+        case AhtPoll::Failed: ahtInitialized = false; break;
+        }
+    }
+
+    readPending = false;
+    *out = finishRead(ahtT, ahtH, tempOffsetC);
+    return true;
+}
+
+uint32_t sensorWaitMs() {
+    return readPending ? ahtMeas.msLeft(millis()) : 0;
+}
+
+bool sensorPending() { return readPending; }
+
+SensorData sensorRead(float tempOffsetC) {
+    // Ждём на месте: зовут из setup(), где цикла, на который можно было бы
+    // отложить чтение, ещё нет. Срок ограничен — 80 мс и четыре повтора по 10.
+    SensorData data{};
+    sensorStart();
+    while (!sensorPoll(tempOffsetC, &data)) {
+        uint32_t w = sensorWaitMs();
+        delay(w ? w : 1);
+    }
     return data;
 }

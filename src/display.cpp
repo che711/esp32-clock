@@ -165,6 +165,14 @@ bool displayIsOn() { return panelLit(); }
 
 // ─── Яркость ──────────────────────────────────────────────
 static void applyLevel(uint8_t val, const char* label) {
+#if HAS_DISPLAY
+    // Подъём с нуля — то же включение, что и displaySetPower(true): ноль держал
+    // панель в power save, за это время её могли сбросить, и снимок больше не
+    // говорит, что в ней лежит. Без сброса первый кадр после такого подъёма
+    // совпал бы со снимком и не ушёл, и на тёмной после сброса панели
+    // картинка появилась бы только со сменой минуты.
+    if (currentLevel == 0 && val > 0) lastFrameValid = false;
+#endif
     currentLevel = val;
     brightnessLabel = label;
     refreshPanel();      // ноль гасит панель, ненулевое — пересчитывает ток
@@ -225,7 +233,7 @@ void displayInvalidateStopwatch() { swMsBoxX = -1; swLastFull[0] = '\0'; }
 // а в снимке 25.05, которое браузер доводил до 25.1. Теперь он показывает
 // эту строку как есть (bmp_temp_disp в web_api.cpp).
 void displayTempText(char* buf, size_t sz) {
-    if (weather.valid) snprintf(buf, sz, "%.1f", weather.temperature);
+    if (weather.tempValid) snprintf(buf, sz, "%.1f", weather.temperature);
     else               snprintf(buf, sz, "--");
 }
 
@@ -328,14 +336,19 @@ static void drawBottomStatus(const char* mark, bool withDate, bool withTemp) {
         segs[n++] = dayShortBuf;
         segs[n++] = dateBuf;
     }
-    if (!weather.valid) {
+    // Датчики отказывают порознь, и строка говорит про каждый своё: «no
+    // sensor» — только когда молчат оба. Без барометра давление остаётся
+    // прочерком на своём месте, а не исчезает: пропавший сегмент сдвигал бы
+    // строку и читался бы как другая раскладка, а не как отказ.
+    if (!weather.valid && !weather.tempValid) {
         segs[n++] = "no sensor";
     } else {
-        if (withTemp) {
+        if (withTemp && weather.tempValid) {
             snprintf(tstr, sizeof(tstr), "%.1fC", weather.temperature);
             segs[n++] = tstr;
         }
-        snprintf(pstr, sizeof(pstr), "%.0fhPa", weather.pressure);
+        if (weather.valid) snprintf(pstr, sizeof(pstr), "%.0fhPa", weather.pressure);
+        else               snprintf(pstr, sizeof(pstr), "--hPa");
         segs[n++] = pstr;
     }
     // Адрес — последним: смотрят на него редко (открыть дашборд, когда роутер
@@ -499,7 +512,7 @@ void displayDraw() {
             int th = twoTier ? 21 : 32;
             u8g2.setFont(font);
             int tw = u8g2.getStrWidth(tstr);
-            if (tw > avail && weather.valid) {         // "-12.3" шире плюсовой:
+            if (tw > avail && weather.tempValid) {         // "-12.3" шире плюсовой:
                 snprintf(tstr, sizeof(tstr), "%.0f", weather.temperature);
                 tw = u8g2.getStrWidth(tstr);           // сперва жертвуем десятыми
             }

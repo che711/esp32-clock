@@ -660,9 +660,6 @@ void test_power_profile_tightens_with_level() {
     TEST_ASSERT_TRUE(powerProfile(POWER_ECO).contrastPct < powerProfile(POWER_NORMAL).contrastPct);
     TEST_ASSERT_TRUE(powerProfile(POWER_ECO).listenInterval > powerProfile(POWER_NORMAL).listenInterval);
     TEST_ASSERT_TRUE(powerProfile(POWER_ECO).txDbm < powerProfile(POWER_NORMAL).txDbm);
-    // Ночное окно — только у эконома: обычный уровень горит круглые сутки
-    TEST_ASSERT_TRUE(powerProfile(POWER_ECO).screenWindow);
-    TEST_ASSERT_FALSE(powerProfile(POWER_NORMAL).screenWindow);
 }
 
 // Зажигать экран сам вправе только обычный уровень — в том числе поднятый
@@ -695,29 +692,26 @@ void test_window_whole_day() {
     TEST_ASSERT_TRUE(hourInWindow(13, 7, 7));
 }
 
-// В обычном режиме расписание не действует — экран горит круглые сутки
-void test_power_screen_normal_always_on() {
-    TEST_ASSERT_TRUE(powerScreenAllowed(POWER_NORMAL, 3, 7, 23));
-}
-
-void test_power_screen_eco_follows_window() {
-    TEST_ASSERT_FALSE(powerScreenAllowed(POWER_ECO, 3, 7, 23));
-    TEST_ASSERT_TRUE(powerScreenAllowed(POWER_ECO, 12, 7, 23));
+// Ночное окно общее для уровней: без замера экран следует ему всегда
+void test_power_screen_follows_window() {
+    TEST_ASSERT_FALSE(powerScreenAllowed(false, 3, 7, 23));
+    TEST_ASSERT_FALSE(powerScreenAllowed(false, 23, 6, 22));   // 23:00 — уже ночь
+    TEST_ASSERT_TRUE(powerScreenAllowed(false, 12, 7, 23));
 }
 
 // Экран гасится по заряду независимо от режима и часа
 void test_power_screen_off_on_critical_charge() {
-    TEST_ASSERT_FALSE(powerScreenAllowedAt(POWER_NORMAL, 12, 7, 23, 5, true, 5));
-    TEST_ASSERT_FALSE(powerScreenAllowedAt(POWER_NORMAL, 12, 7, 23, 2, true, 5));
+    TEST_ASSERT_FALSE(powerScreenAllowedAt(false, 12, 7, 23, 5, true, 5));
+    TEST_ASSERT_FALSE(powerScreenAllowedAt(false, 12, 7, 23, 2, true, 5));
 }
 
 void test_power_screen_on_above_critical() {
-    TEST_ASSERT_TRUE(powerScreenAllowedAt(POWER_NORMAL, 12, 7, 23, 6, true, 5));
+    TEST_ASSERT_TRUE(powerScreenAllowedAt(false, 12, 7, 23, 6, true, 5));
 }
 
 // На USB заряда не знаем — порог не применяем
 void test_power_screen_ignores_critical_without_battery() {
-    TEST_ASSERT_TRUE(powerScreenAllowedAt(POWER_NORMAL, 12, 7, 23, 0, false, 5));
+    TEST_ASSERT_TRUE(powerScreenAllowedAt(false, 12, 7, 23, 0, false, 5));
 }
 
 // Расписание эконома при живом заряде продолжает действовать
@@ -731,9 +725,9 @@ void test_power_screen_battery_gate_needs_no_hour() {
 }
 
 void test_power_screen_critical_and_schedule_combine() {
-    TEST_ASSERT_FALSE(powerScreenAllowedAt(POWER_ECO, 3, 7, 23, 80, true, 5));
-    TEST_ASSERT_TRUE(powerScreenAllowedAt(POWER_ECO, 12, 7, 23, 80, true, 5));
-    TEST_ASSERT_FALSE(powerScreenAllowedAt(POWER_ECO, 12, 7, 23, 4, true, 5));
+    TEST_ASSERT_FALSE(powerScreenAllowedAt(false, 3, 7, 23, 80, true, 5));
+    TEST_ASSERT_TRUE(powerScreenAllowedAt(false, 12, 7, 23, 80, true, 5));
+    TEST_ASSERT_FALSE(powerScreenAllowedAt(false, 12, 7, 23, 4, true, 5));
 }
 
 // Секундомер поднимает уровень поверх выбранного: замер запускают, чтобы на
@@ -766,21 +760,29 @@ void test_power_stopwatch_lifts_schedule_not_brightness() {
     const PowerMode running = powerEffectiveMode(chosen, true);
 
     TEST_ASSERT_EQUAL(POWER_NORMAL, running);
-    TEST_ASSERT_FALSE(powerProfile(running).screenWindow);   // ночное окно снято
     // ...а масштаб яркости обязан отличаться, иначе экономить нечего
     TEST_ASSERT_TRUE(powerProfile(chosen).contrastPct < powerProfile(running).contrastPct);
     TEST_ASSERT_EQUAL_UINT8(60,  powerProfile(chosen).contrastPct);
     TEST_ASSERT_EQUAL_UINT8(100, powerProfile(running).contrastPct);
 }
 
-// Экран под замером горит в любой час: профиль «обычный» окна не знает
+// Экран под идущим замером горит в любой час
 void test_power_screen_on_at_night_while_stopwatch_runs() {
-    PowerMode m = powerEffectiveMode(POWER_ECO, true);
-    TEST_ASSERT_TRUE(powerScreenAllowed(m, 3, 6, 22));    // 03:00, ночь
-    TEST_ASSERT_TRUE(powerScreenAllowed(m, 23, 6, 22));   // 23:00
+    TEST_ASSERT_TRUE(powerScreenAllowed(true, 3, 6, 22));    // 03:00, ночь
+    TEST_ASSERT_TRUE(powerScreenAllowed(true, 23, 6, 22));   // 23:00
     // Без замера тот же час экран гасит — правило именно про замер
-    TEST_ASSERT_FALSE(powerScreenAllowed(
-        powerEffectiveMode(POWER_ECO, false), 3, 6, 22));
+    TEST_ASSERT_FALSE(powerScreenAllowed(false, 3, 6, 22));
+}
+
+// Замер на паузе окно не снимает, хотя уровень держит обычным: забытая
+// вечером пауза не должна светить экраном до утра
+void test_power_screen_off_at_night_on_stopwatch_pause() {
+    Stopwatch sw;
+    sw.start(1000);
+    sw.pause(2000);
+    TEST_ASSERT_EQUAL(POWER_NORMAL, powerEffectiveMode(POWER_ECO, !sw.idle()));
+    TEST_ASSERT_FALSE(powerScreenAllowed(sw.running(), 22, 6, 22));
+    TEST_ASSERT_FALSE(powerScreenAllowed(sw.running(), 3, 6, 22));
 }
 
 // ─── Глубокий сон на пустой банке ─────────────────────────
@@ -1559,6 +1561,44 @@ void test_aht20_humidity_stays_in_range() {
     TEST_ASSERT_EQUAL_FLOAT(0.0f, r.humidityPct);
 }
 
+// ─── Замер AHT20 в два шага ───────────────────────────────
+// Читать не раньше, чем пройдут 80 мс после команды
+void test_aht20_measure_waits_before_read() {
+    Aht20Measure m;
+    TEST_ASSERT_FALSE(m.readDue(0));          // без команды читать нечего
+    m.begin(1000, 80, 4);
+    TEST_ASSERT_FALSE(m.readDue(1000));
+    TEST_ASSERT_FALSE(m.readDue(1079));
+    TEST_ASSERT_EQUAL_UINT32(30, m.msLeft(1050));
+    TEST_ASSERT_TRUE(m.readDue(1080));
+    TEST_ASSERT_EQUAL_UINT32(0, m.msLeft(1200));
+    m.finish();
+    TEST_ASSERT_FALSE(m.readDue(2000));
+    TEST_ASSERT_EQUAL_UINT32(0, m.msLeft(2000));
+}
+
+// «Занят» откладывает чтение, но не дольше заданного числа повторов
+void test_aht20_measure_busy_retries_are_bounded() {
+    Aht20Measure m;
+    m.begin(0, 80, 2);
+    TEST_ASSERT_TRUE(m.onBusy(80, 10));
+    TEST_ASSERT_FALSE(m.readDue(89));
+    TEST_ASSERT_TRUE(m.readDue(90));
+    TEST_ASSERT_TRUE(m.onBusy(90, 10));
+    TEST_ASSERT_FALSE(m.onBusy(100, 10));     // попытки кончились
+    TEST_ASSERT_FALSE(m.active);
+    TEST_ASSERT_FALSE(m.readDue(1000));
+}
+
+// Ожидание переживает переполнение millis()
+void test_aht20_measure_survives_millis_wrap() {
+    Aht20Measure m;
+    m.begin(0xFFFFFFF0UL, 80, 4);
+    TEST_ASSERT_FALSE(m.readDue(0xFFFFFFFFUL));
+    TEST_ASSERT_FALSE(m.readDue(0x0000003FUL));   // прошло 79 мс
+    TEST_ASSERT_TRUE(m.readDue(0x00000040UL));    // прошло 80 мс
+}
+
 // ─── Влажность при сдвиге температуры ─────────────────────
 void test_saturation_vapor_known_points() {
     // Таблицы Магнуса/Бака: 20 °C → 23.4 гПа, 0 °C → 6.11 гПа
@@ -1698,8 +1738,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_window_plain);
     RUN_TEST(test_window_over_midnight);
     RUN_TEST(test_window_whole_day);
-    RUN_TEST(test_power_screen_normal_always_on);
-    RUN_TEST(test_power_screen_eco_follows_window);
+    RUN_TEST(test_power_screen_follows_window);
     RUN_TEST(test_power_screen_off_on_critical_charge);
     RUN_TEST(test_power_screen_on_above_critical);
     RUN_TEST(test_power_screen_ignores_critical_without_battery);
@@ -1710,6 +1749,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_power_hold_happens_only_under_stopwatch);
     RUN_TEST(test_power_stopwatch_lifts_schedule_not_brightness);
     RUN_TEST(test_power_screen_on_at_night_while_stopwatch_runs);
+    RUN_TEST(test_power_screen_off_at_night_on_stopwatch_pause);
     RUN_TEST(test_power_sleeps_at_zero);
     RUN_TEST(test_power_never_sleeps_without_battery);
     RUN_TEST(test_power_wake_threshold_has_margin);
@@ -1815,6 +1855,9 @@ int main(int argc, char** argv) {
     RUN_TEST(test_aht20_not_calibrated);
     RUN_TEST(test_aht20_implausible_temp);
     RUN_TEST(test_aht20_humidity_stays_in_range);
+    RUN_TEST(test_aht20_measure_waits_before_read);
+    RUN_TEST(test_aht20_measure_busy_retries_are_bounded);
+    RUN_TEST(test_aht20_measure_survives_millis_wrap);
     RUN_TEST(test_saturation_vapor_known_points);
     RUN_TEST(test_humidity_unchanged_without_offset);
     RUN_TEST(test_humidity_rises_when_air_is_cooler_than_sensor);
