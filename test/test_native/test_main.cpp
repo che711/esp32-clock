@@ -10,6 +10,7 @@
 #include "../../src/history.h"
 #include "../../src/stopwatch.h"
 #include "../../src/origin_check.h"
+#include "../../src/ota_calc.h"
 #include "../../src/schedule_calc.h"
 #include "../../src/screen_calc.h"
 
@@ -1413,6 +1414,89 @@ void test_origin_rejects_overlong_host() {
     TEST_ASSERT_FALSE(originIsLocalDevice(origin, IP));
 }
 
+// ─── Обновление по Wi-Fi: что принимать ───────────────────
+// Начало настоящего firmware.bin: заголовок образа, заголовок сегмента и
+// описатель приложения. Проверяемые байты заданы числами из формата, а не
+// константами прошивки, — иначе тест повторял бы её ошибку.
+static void otaAppHead(uint8_t (&h)[OTA_HEAD_BYTES]) {
+    memset(h, 0, sizeof(h));
+    h[0]  = 0xE9;                                              // образ ESP
+    h[12] = 0x0D;                                              // ESP32-C6
+    h[32] = 0x32; h[33] = 0x54; h[34] = 0xCD; h[35] = 0xAB;    // esp_app_desc_t
+}
+
+void test_ota_accepts_app_image() {
+    uint8_t h[OTA_HEAD_BYTES];
+    otaAppHead(h);
+    TEST_ASSERT_TRUE(otaImageLooksRight(h, sizeof(h)));
+}
+
+// firmware.factory.bin лежит рядом с firmware.bin и начинается с загрузчика —
+// целого образа для того же чипа. Записанный в слот, он прошёл бы проверку
+// суммы, и часы запускали бы загрузчик вместо прошивки
+void test_ota_rejects_factory_image() {
+    uint8_t h[OTA_HEAD_BYTES];
+    otaAppHead(h);
+    h[32] = 0x50; h[33] = 0; h[34] = 0; h[35] = 0;             // описатель загрузчика
+    TEST_ASSERT_FALSE(otaImageLooksRight(h, sizeof(h)));
+}
+
+// Прошивка от другой платы: ESP32-C3 — тоже RISC-V и тоже 0xE9 в начале
+void test_ota_rejects_other_chip() {
+    uint8_t h[OTA_HEAD_BYTES];
+    otaAppHead(h);
+    h[12] = 0x05;
+    TEST_ASSERT_FALSE(otaImageLooksRight(h, sizeof(h)));
+    h[12] = 0x0D;
+    h[13] = 0x01;                                              // старший байт тоже в счёт
+    TEST_ASSERT_FALSE(otaImageLooksRight(h, sizeof(h)));
+}
+
+void test_ota_rejects_not_an_image() {
+    uint8_t h[OTA_HEAD_BYTES];
+    otaAppHead(h);
+    h[0] = '<';
+    TEST_ASSERT_FALSE(otaImageLooksRight(h, sizeof(h)));
+}
+
+// Файл короче заголовка: читать за его концом нельзя
+void test_ota_rejects_short_file() {
+    uint8_t h[OTA_HEAD_BYTES];
+    otaAppHead(h);
+    TEST_ASSERT_FALSE(otaImageLooksRight(h, sizeof(h) - 1));
+    TEST_ASSERT_FALSE(otaImageLooksRight(h, 0));
+}
+
+void test_ota_password_must_match_exactly() {
+    TEST_ASSERT_TRUE(otaPasswordOk("clock-2026", "clock-2026"));
+    TEST_ASSERT_FALSE(otaPasswordOk("clock-2026", "clock-2027"));
+    TEST_ASSERT_FALSE(otaPasswordOk("clock-2026", "clock-202"));
+    TEST_ASSERT_FALSE(otaPasswordOk("clock-2026", "clock-20266"));
+    TEST_ASSERT_FALSE(otaPasswordOk("clock-2026", "Clock-2026"));
+    TEST_ASSERT_FALSE(otaPasswordOk("clock-2026", ""));
+    TEST_ASSERT_FALSE(otaPasswordOk("clock-2026", nullptr));
+}
+
+// Пароль не задан — обновление выключено, а не открыто всем: пустая строка в
+// запросе к нему не подходит
+void test_ota_empty_password_disables_update() {
+    TEST_ASSERT_FALSE(otaPasswordOk("", ""));
+    TEST_ASSERT_FALSE(otaPasswordOk("", "clock-2026"));
+    TEST_ASSERT_FALSE(otaPasswordOk(nullptr, ""));
+}
+
+void test_ota_battery_threshold() {
+    TEST_ASSERT_FALSE(otaBatteryOk(0,  true, 20));
+    TEST_ASSERT_FALSE(otaBatteryOk(19, true, 20));
+    TEST_ASSERT_TRUE(otaBatteryOk(20,  true, 20));
+    TEST_ASSERT_TRUE(otaBatteryOk(100, true, 20));
+}
+
+// Банки нет — питание от USB, и ноль процентов ничего не значит
+void test_ota_without_battery_allowed() {
+    TEST_ASSERT_TRUE(otaBatteryOk(0, false, 20));
+}
+
 // ─── JSON ─────────────────────────────────────────────────
 void test_json_contains_time_key() {
     const char* json = "{\"time\":\"12:00:00\",\"date\":\"10 MAY 2026\"}";
@@ -1835,6 +1919,16 @@ int main(int argc, char** argv) {
     RUN_TEST(test_origin_rejects_other_port);
     RUN_TEST(test_origin_without_known_ip);
     RUN_TEST(test_origin_rejects_overlong_host);
+
+    RUN_TEST(test_ota_accepts_app_image);
+    RUN_TEST(test_ota_rejects_factory_image);
+    RUN_TEST(test_ota_rejects_other_chip);
+    RUN_TEST(test_ota_rejects_not_an_image);
+    RUN_TEST(test_ota_rejects_short_file);
+    RUN_TEST(test_ota_password_must_match_exactly);
+    RUN_TEST(test_ota_empty_password_disables_update);
+    RUN_TEST(test_ota_battery_threshold);
+    RUN_TEST(test_ota_without_battery_allowed);
 
     RUN_TEST(test_json_contains_time_key);
     RUN_TEST(test_json_contains_date_key);
