@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <time.h>
 #include <sys/time.h>
+#include <esp_ota_ops.h>
 #include "config.h"
 #include "app.h"
 #include "clock_utils.h"
@@ -532,6 +533,30 @@ bool resetWasAbnormal() {
     }
 }
 
+// ─── Подтверждение прошивки после OTA ─────────────────────
+// Загрузчик запускает новую прошивку с испытательным сроком: сбросится она, не
+// подтвердив себя, — вернётся прежняя. Ядро Arduino подтверждает само, ещё до
+// setup(), то есть любую прошивку, которая вообще запустилась, — в том числе
+// ту, что не выходит в сеть и новое обновление уже не примет. Этим ответом
+// подтверждение откладываем до confirmFirmware().
+extern "C" bool verifyRollbackLater() { return true; }
+
+// Мерило — связь и веб-сервер: пока они есть, следующую прошивку можно залить
+// по воздуху, чем бы ни оказалась плоха эта. Сами не откатываемся: роутер мог
+// быть выключен, и перезагружать из-за этого исправные часы незачем.
+static void confirmFirmware() {
+    static bool done = false;
+    if (done || !netConnected() || !webApiRunning()) return;
+    done = true;
+
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK
+        || state != ESP_OTA_IMG_PENDING_VERIFY)
+        return;                         // прошита по USB или уже подтверждена
+    esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+    Serial.printf("[OTA] firmware confirmed: %s\n", esp_err_to_name(err));
+}
+
 // Экран на старте поднимается в одном из двух мест setup(): сразу или после
 // проверки заряда. Функция одна, чтобы эти места не разъехались.
 static void bootSplash() {
@@ -665,6 +690,7 @@ void loop() {
     checkBatteryEmpty();      // ноль шкалы -> deep sleep, дальше не возвращаемся
     powerLoop();              // уровень энергосбережения
     netLoop();
+    confirmFirmware();        // после OTA: связь есть — прошивка остаётся
     updateWeather();          // BMP280 + батарея по таймеру + LED
 
     bool frameDue = updateTimeStrings() || forceRedraw;

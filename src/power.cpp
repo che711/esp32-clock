@@ -19,6 +19,13 @@
 static PowerMode chosen = POWER_DEFAULT_MODE;
 static PowerMode mode   = POWER_DEFAULT_MODE;
 
+// Гасить ли экран по ночному окну. Не поле профиля: окно у уровней общее, и
+// смена уровня не должна молча возвращать гашение, которое выключили руками.
+static bool nightOff = true;
+
+// Идёт обновление по Wi-Fi — радио не спит (powerHoldRadio).
+static bool radioHeld = false;
+
 // Мощность передатчика задаётся перечислением, не числом: округляем
 // вниз до ближайшего доступного шага, чтобы профиль оставался просто
 // числом в dBm и не тянул за собой заголовки Arduino.
@@ -69,18 +76,26 @@ void powerApplyRadio() {
     // каждый маячок, ~100 мс): это ровно то, что профиль normal имел в виду
     // своим интервалом 1, — только интервал в эфир так и не попадал.
     //
-    // Сон не выключается никогда: без него приёмник горит постоянно, около
-    // 65 мА на ровном месте. Отсчёт секундомера идёт по millis() и от сна
-    // радио не зависит — страдает только доставка команд.
+    // Сон не выключается: без него приёмник горит постоянно, около 65 мА на
+    // ровном месте. Исключение одно — обновление по Wi-Fi: окно приёма TCP
+    // тут 5.7 КБ, и больше мегабайта едет двумя сотнями таких окон, каждое из
+    // которых могло бы ждать пробуждения радио. Отсчёт секундомера идёт по
+    // millis() и от сна радио не зависит — страдает только доставка команд.
     //
     // На паузе — глубокий сон при любом профиле: счётчик заморожен, торопиться
     // некуда, а уровень normal на паузе держится ради экрана, не ради радио.
     wifi_ps_type_t ps;
-    if (stopwatch.running())      ps = WIFI_PS_MIN_MODEM;
+    if (radioHeld)                ps = WIFI_PS_NONE;
+    else if (stopwatch.running()) ps = WIFI_PS_MIN_MODEM;
     else if (!stopwatch.idle())   ps = WIFI_PS_MAX_MODEM;
     else                          ps = p.listenInterval > 1 ? WIFI_PS_MAX_MODEM
                                                             : WIFI_PS_MIN_MODEM;
     esp_wifi_set_ps(ps);
+}
+
+void powerHoldRadio(bool hold) {
+    radioHeld = hold;
+    powerApplyRadio();
 }
 
 // Применить профиль целиком. Радио трогаем только если оно поднято —
@@ -190,7 +205,20 @@ bool powerScreenBatteryOkNow() {
     return ok;
 }
 
+void powerSetNightOff(bool enabled) {
+    if (enabled == nightOff) return;
+    nightOff = enabled;
+    Serial.printf("Power: night screen-off %s\n", enabled ? "on" : "off");
+}
+
+bool powerNightOffEnabled() { return nightOff; }
+
 bool powerScreenScheduleAllowsNow(int hour) {
+    // Проверка здесь, а не в applyAutoBrightness(): расписание спрашивают двое,
+    // и команда «включить экран» обязана знать то же самое — иначе ночью она
+    // заводила бы подсветку на 30 с при выключенном гашении.
+    if (!nightOff) return true;
+
     // Ночное окно осталось только за экраном: сам уровень от часа не зависит,
     // а подсветке разрешено гореть ровно в «не ночь» — границы те же,
     // вывернутые. От уровня не зависит и окно — снимает его только идущий

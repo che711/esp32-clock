@@ -13,4 +13,6 @@ void webApiBegin();       // маршруты + запуск сервера
 void webApiLoop();        // heartbeat WebSocket, вызывать из loop()
 void webApiBroadcast();   // разослать снимок по WebSocket; вызывать под appLock()
 
+bool webApiRunning();     // сервер поднялся и принимает запросы
+
 uint8_t  webApiClientCount();
