@@ -55,8 +55,12 @@ light sleep нужен раньше, чем закончится переезд,
 2. **`web/index.html` — единственный источник UI.** В IDF гзип и вычисление
    ETag переезжают в `add_custom_command` + `EMBED_FILES`. Формат ответа
    `/api/*` и полей WebSocket-снимка менять нельзя: дашборд читает их по имени.
-3. **Таблица разделов.** `huge_app.csv` даёт app на 3 МБ и раздел `coredump`
-   на 64 КБ. Core dump уже включён и работает — сохранить.
+3. **Таблица разделов.** `partitions.csv`: два app-слота по 1.94 МБ под
+   обновление по Wi-Fi и раздел `coredump` на 64 КБ. Core dump уже включён и
+   работает — сохранить. Сохранить и откат: в sdkconfig нужен
+   `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, сейчас его включает ядро Arduino.
+   `verifyRollbackLater()` в `main.cpp` — крючок этого же ядра, в чистом IDF он
+   не нужен: там прошивку до `confirmFirmware()` никто не подтверждает.
 4. **USB CDC на загрузке** (`ARDUINO_USB_MODE=1`, `CDC_ON_BOOT=1`): на C6-Zero
    USB-C идёт на нативный USB, без этого монитор пуст. В IDF это
    `CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG`.

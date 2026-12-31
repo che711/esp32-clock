@@ -545,6 +545,13 @@
   .bright-val { font-family: var(--font-mono); font-size: 14px; font-weight: 600;
                 min-width: 44px; text-align: right; }
 
+  /* ── Обновление прошивки ── */
+  .ota-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .ota-row input { font-family: inherit; font-size: 13px; color: var(--text-dim); min-width: 0; }
+  .ota-row input[type="file"] { flex: 2 1 200px; }
+  .ota-row input[type="password"] { flex: 1 1 120px; padding: 10px 12px; border-radius: 9px;
+                border: 1px solid var(--line); background: var(--surface-3); color: var(--text); }
+
   /* ── Кнопки действий ── */
   .btn-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
   /* Пара кнопок под сеткой плиток: всегда 2 колонки. С auto-fit на телефоне
@@ -856,6 +863,11 @@
         </div>
       </div>
       <div class="tile-sub" id="pm-hint">—</div>
+      <div class="bright-top">
+        <div class="tile-label" id="night-label">Night screen-off</div>
+        <button class="switch on" id="night-switch" onclick="toggleNight()" role="switch"
+                aria-checked="true" aria-labelledby="night-label"><span class="knob"></span></button>
+      </div>
     </div>
 
     <div class="btn-row">
@@ -930,6 +942,18 @@
       <button class="btn-action" onclick="exportCsv()">Export CSV</button>
       <button class="btn-action" onclick="exportJson()">Export JSON</button>
     </div>
+
+    <form class="bright-block" id="ota-form" onsubmit="startOta(event)">
+      <div class="tile-label">Firmware update</div>
+      <div class="ota-row">
+        <input type="file" id="ota-file" accept=".bin" aria-label="Firmware file" disabled>
+        <input type="password" id="ota-pass" placeholder="Password" aria-label="Update password"
+               autocomplete="current-password" disabled>
+        <button type="submit" class="btn-action" id="ota-btn" disabled>Update</button>
+      </div>
+      <div class="mini-bar" id="ota-bar" hidden><div class="mini-fill" id="ota-fill"></div></div>
+      <div class="tile-sub" id="ota-hint">—</div>
+    </form>
   </div>
 
   <!-- ── Лог событий ── -->
@@ -999,6 +1023,14 @@
       <div class="curl-row">
         <code class="curl-line" id="curl-powermode" data-cmd='curl -X POST http://{ip}/api/powermode -d "mode=eco"'>curl -X POST http://&lt;IP&gt;/api/powermode -d "mode=eco"</code>
         <button class="curl-copy" onclick="copyCmd('curl-powermode',this)">copy</button>
+      </div>
+      <div class="curl-row">
+        <code class="curl-line" id="curl-nightmode" data-cmd='curl -X POST http://{ip}/api/nightmode -d "on=0"'>curl -X POST http://&lt;IP&gt;/api/nightmode -d "on=0"</code>
+        <button class="curl-copy" onclick="copyCmd('curl-nightmode',this)">copy</button>
+      </div>
+      <div class="curl-row">
+        <code class="curl-line" id="curl-update" data-cmd='curl -X POST http://{ip}/api/update -H "X-OTA-Password: PASSWORD" --data-binary @firmware.bin'>curl -X POST http://&lt;IP&gt;/api/update -H "X-OTA-Password: PASSWORD" --data-binary @firmware.bin</code>
+        <button class="curl-copy" onclick="copyCmd('curl-update',this)">copy</button>
       </div>
       <div class="curl-row">
         <code class="curl-line" id="curl-reboot" data-cmd="curl -X POST http://{ip}/api/reboot">curl -X POST http://&lt;IP&gt;/api/reboot</code>
@@ -1642,27 +1674,36 @@
   // config.h молча делала подсказку враньём. До первого кадра чисел нет —
   // подсказка тогда просто без них.
   let pmSched = null;   // { on, off, normalS, ecoS }
+  let nightEnabled = true;    // гасить ли экран по ночному окну
+  let nightPending = false;
   function everyTxt(s) { return s >= 120 && s % 60 === 0 ? (s / 60) + ' min' : s + ' s'; }
   function hourTxt(h)  { return (h < 10 ? '0' : '') + h + ':00'; }
   function pmHint(k) {
     const sc = pmSched;
     if (k === 'normal') {
-      return 'Screen off' +
-             (sc ? ' ' + hourTxt(sc.on) + '\u2013' + hourTxt(sc.off) : ' at night') +
-             ' and back on by itself' +
+      // Утро остаётся и без ночного гашения: погашенный кнопкой экран обычный
+      // уровень в этот час всё равно зажигает сам.
+      return (nightEnabled
+               ? 'Screen off' +
+                 (sc ? ' ' + hourTxt(sc.on) + '\u2013' + hourTxt(sc.off) : ' at night') +
+                 ' and back on by itself'
+               : 'Screen stays on at night; if you turn it off, it comes back by itself') +
              (sc ? ' at ' + hourTxt(sc.off) + ', sensor every ' + everyTxt(sc.normalS) : ' in the morning') +
              ', radio at full power. The stopwatch switches here on its own and hands the level back on reset.';
     }
     if (k === 'eco') {
-      return 'Default level. Screen dimmed and off' +
-             (sc ? ' ' + hourTxt(sc.on) + '\u2013' + hourTxt(sc.off) : ' at night') +
-             ', then dark until you turn it on' +
+      return (nightEnabled
+               ? 'Default level. Screen dimmed and off' +
+                 (sc ? ' ' + hourTxt(sc.on) + '\u2013' + hourTxt(sc.off) : ' at night') +
+                 ', then dark until you turn it on'
+               : 'Default level. Screen dimmed, stays on at night') +
              (sc ? ', sensor every ' + everyTxt(sc.ecoS) : '') +
              ', radio sleeps longer between beacons.';
     }
     return '';
   }
-  const PM_PINNED_HINT = 'Stopwatch is active: the clock is held at normal and takes this level back on reset. At night the screen stays on only while the count runs, not on pause. ';
+  const PM_PINNED_HINT = 'Stopwatch is active: the clock is held at normal and takes this level back on reset. ';
+  const PM_PINNED_NIGHT_HINT = 'At night the screen stays on only while the count runs, not on pause. ';
 
   function _applyPowerModeUI() {
     // Под замером подсвечиваем выбранный уровень, а не рабочий: команду
@@ -1676,7 +1717,13 @@
     document.getElementById('pm-label').textContent =
       pmPinned ? pmChosen + ' \u00b7 running ' + pmMode : pmMode;
     document.getElementById('pm-hint').textContent =
-      (pmPinned ? PM_PINNED_HINT : '') + pmHint(shown);
+      (pmPinned ? PM_PINNED_HINT + (nightEnabled ? PM_PINNED_NIGHT_HINT : '') : '') + pmHint(shown);
+
+    const sw = document.getElementById('night-switch');
+    sw.classList.toggle('on', nightEnabled);
+    sw.setAttribute('aria-checked', String(nightEnabled));
+    document.getElementById('night-label').textContent = 'Night screen-off' +
+      (pmSched ? ' ' + hourTxt(pmSched.on) + '\u2013' + hourTxt(pmSched.off) : '');
   }
   _applyPowerModeUI();
 
@@ -1705,6 +1752,31 @@
     })
     .catch(() => logEvent('error', 'Power level request failed'))
     .finally(() => { pmPending = false; });
+  }
+
+  // Рисуем сразу, как и уровень; не дошло — возвращаем как было, иначе
+  // тоггл показывал бы то, чего на часах нет, до следующего кадра.
+  function toggleNight() {
+    if (nightPending) return;
+    const want = !nightEnabled;
+    nightEnabled = want;
+    nightPending = true;
+    _applyPowerModeUI();
+    fetch('/api/nightmode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'on=' + (want ? '1' : '0')
+    })
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(j => {
+      nightEnabled = j.night_enabled === true;
+      logEvent('info', 'Night screen-off ' + (nightEnabled ? 'enabled' : 'disabled'));
+    })
+    .catch(() => {
+      nightEnabled = !want;
+      logEvent('error', 'Night screen-off request failed');
+    })
+    .finally(() => { nightPending = false; _applyPowerModeUI(); });
   }
 
   // ── WebSocket ────────────────────────────────────────
@@ -1933,6 +2005,12 @@
     if (d.fw_version !== undefined)
       document.getElementById('fw-info').textContent =
         'firmware ' + d.fw_version + ' · built ' + d.fw_built;
+    if (d.ota_enabled !== undefined && d.ota_enabled !== otaEnabled) {
+      otaEnabled = d.ota_enabled;
+      _applyOtaUI();
+      otaHint(otaEnabled ? 'Choose .pio/build/esp32c6/firmware.bin'
+                         : 'Off: set OTA_PASSWORD in src/secrets.h and flash over USB');
+    }
     document.getElementById('ssid').textContent         = d.ssid;
     document.getElementById('ip').textContent           = d.ip;
     document.getElementById('clients-val').textContent  = d.clients;
@@ -2100,6 +2178,11 @@
       if (JSON.stringify(sc) !== JSON.stringify(pmSched)) { pmSched = sc; _applyPowerModeUI(); }
     }
 
+    if (!nightPending && d.night_enabled !== undefined && d.night_enabled !== nightEnabled) {
+      nightEnabled = d.night_enabled;
+      _applyPowerModeUI();
+    }
+
     if (!pmPending && d.power_mode !== undefined) {
       const chosen  = d.power_chosen || d.power_mode;
       const pinned  = d.power_pinned === true;
@@ -2223,6 +2306,116 @@
     logEvent('warn', 'Reboot requested');
     showToast('Rebooting… reconnecting in 6s', 6000);
     setTimeout(function() { btn.disabled = false; btn.textContent = 'Reboot'; }, 7000);
+  }
+
+  // ── Обновление прошивки по Wi-Fi ─────────────────────
+  let otaEnabled = null;      // null — первого кадра ещё не было
+  let otaBusy    = false;
+  const OTA_ERRORS = {
+    disabled:     'updates are disabled in this firmware',
+    password:     'wrong password',
+    battery:      'battery too low, charge it first',
+    no_slot:      'no second firmware slot, flash once over USB',
+    too_big:      'file is larger than the firmware slot',
+    interrupted:  'upload was interrupted',
+    not_firmware: 'not a firmware file for this clock (use firmware.bin, not firmware.factory.bin)',
+    corrupted:    'file is corrupted',
+    flash:        'could not write to flash',
+    memory:       'not enough memory, reboot and try again'
+  };
+
+  function otaHint(text) { document.getElementById('ota-hint').textContent = text; }
+  function _applyOtaUI() {
+    ['ota-file', 'ota-pass', 'ota-btn'].forEach(id => {
+      document.getElementById(id).disabled = !otaEnabled || otaBusy;
+    });
+    document.getElementById('ota-bar').hidden = !otaBusy;
+  }
+
+  // Та же проверка, что в прошивке (ota_calc.h), но до отправки: на отказ
+  // посреди загрузки сервер закрывает соединение, и причина до страницы
+  // может не дойти.
+  async function otaFileLooksRight(file) {
+    if (file.size < 36) return false;
+    const v = new DataView(await file.slice(0, 36).arrayBuffer());
+    return v.getUint8(0) === 0xE9 && v.getUint16(12, true) === 0x000D
+        && v.getUint32(32, true) === 0xABCD5432;
+  }
+
+  // XMLHttpRequest, а не fetch: ход отправки тела умеет показать только он.
+  function otaSend(body, pass, onProgress) {
+    return new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open('POST', '/api/update');
+      x.setRequestHeader('X-OTA-Password', pass);
+      if (onProgress)
+        x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      x.onload = () => {
+        let j = {};
+        try { j = JSON.parse(x.responseText); } catch (e) {}
+        if (j.ok) resolve(j);
+        else reject(new Error(OTA_ERRORS[j.error] || j.error || 'HTTP ' + x.status));
+      };
+      x.onerror = () => reject(Object.assign(new Error('connection lost'), { lost: true }));
+      x.send(body);
+    });
+  }
+
+  // Часы перезагрузились — страницу берём заново: её отдаёт прошивка, и
+  // открытая вкладка осталась от прежней.
+  function otaWaitReboot(deadline) {
+    const ctl   = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3000);
+    fetch('/api/time', { cache: 'no-store', signal: ctl.signal })
+      .then(r => { if (!r.ok) throw new Error(r.status); location.reload(); })
+      .catch(() => {
+        if (Date.now() < deadline) { setTimeout(() => otaWaitReboot(deadline), 1000); return; }
+        otaBusy = false;
+        _applyOtaUI();
+        otaHint('The clock has not come back. Power-cycle it to return to the previous firmware.');
+        logEvent('error', 'No answer after firmware update');
+      })
+      .finally(() => clearTimeout(timer));
+  }
+
+  async function startOta(ev) {
+    ev.preventDefault();
+    if (otaBusy || !otaEnabled) return;
+    const file = document.getElementById('ota-file').files[0];
+    const pass = document.getElementById('ota-pass').value;
+    if (!file) { otaHint('Choose firmware.bin first'); return; }
+    if (!pass) { otaHint('Enter the update password'); return; }
+
+    const fill = document.getElementById('ota-fill');
+    otaBusy = true;
+    fill.style.width = '0%';
+    _applyOtaUI();
+    try {
+      if (!await otaFileLooksRight(file)) throw new Error(OTA_ERRORS.not_firmware);
+      otaHint('Checking…');
+      const ready = await otaSend(null, pass);
+      if (file.size > ready.max_size) throw new Error(OTA_ERRORS.too_big);
+
+      logEvent('info', 'Firmware upload started: ' + file.name);
+      await otaSend(file, pass, p => {
+        const pct = Math.round(p * 100);
+        fill.style.width = pct + '%';
+        otaHint(pct < 100 ? 'Uploading ' + pct + '% — keep this tab open' : 'Verifying…');
+      });
+    } catch (e) {
+      otaBusy = false;
+      _applyOtaUI();
+      // Обрыв — не отказ: ответ мог потеряться уже после записи, и обещать,
+      // что прошивка осталась прежней, нельзя.
+      otaHint(e.lost
+        ? 'Connection lost. Reload the page and check the firmware version in the header.'
+        : 'Update failed: ' + e.message + '. The current firmware is still in place.');
+      logEvent('error', 'Firmware update failed — ' + e.message);
+      return;
+    }
+    otaHint('Uploaded. Rebooting, the page will reload by itself…');
+    logEvent('ok', 'Firmware uploaded, rebooting');
+    setTimeout(() => otaWaitReboot(Date.now() + 60000), 3000);
   }
 
   // ── Секундомер ───────────────────────────────────────

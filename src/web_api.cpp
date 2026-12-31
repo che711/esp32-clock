@@ -6,10 +6,13 @@
 #include "clock_utils.h"
 #include "battery_calc.h"
 #include "origin_check.h"
+#include "ota_calc.h"
 #include "net.h"
 #include <esp_http_server.h>
+#include <esp_ota_ops.h>
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <new>
 #include <strings.h>
 #include <unistd.h>
@@ -49,12 +52,23 @@ static httpd_handle_t httpd = nullptr;
 // Пишет задача сервера, читает и loop() — в снимке.
 static std::atomic<uint32_t> requestCount{0};
 
+// Идёт приём прошивки: задача сервера занята им целиком, и рассылка с
+// heartbeat ждут. Иначе снимки, по килобайту в секунду, копились бы в очереди
+// сервера до конца загрузки.
+static std::atomic<bool> otaRunning{false};
+
 // Буфер снимка. Один на все три места, где он собирается, — иначе при
 // добавлении поля легко нарастить формат и забыть один из них: snprintf
 // обрежет строку молча, и дашборд получит JSON без закрывающей скобки.
-// Сейчас снимок занимает ~920 байт; запас — на длинный SSID и на пару
+// Сейчас снимок занимает ~970 байт; запас — на длинный SSID и на пару
 // будущих полей.
 static const size_t JSON_BUF = 1280;
+
+// Пароль не задан — обновление по Wi-Fi выключено (config.h).
+static const bool   OTA_ENABLED  = sizeof(OTA_PASSWORD) > 1;
+static const size_t OTA_PASS_BUF = 64;
+static_assert(sizeof(OTA_PASSWORD) <= OTA_PASS_BUF,
+              "OTA_PASSWORD длиннее 63 символов");
 
 // SSID в снимке — уже экранированный: имя сети задаёт пользователь, и кавычка
 // в нём рвала JSON. Строка постоянная, поэтому готовится один раз в
@@ -245,6 +259,8 @@ static void buildJson(char* buf, size_t sz) {
         "\"power_pinned\":%s,"
         "\"night_on\":%d,"
         "\"night_off\":%d,"
+        "\"night_enabled\":%s,"
+        "\"ota_enabled\":%s,"
         "\"sensor_normal_s\":%lu,"
         "\"sensor_eco_s\":%lu,"
         "\"reset_reason\":\"%s\","
@@ -305,6 +321,8 @@ static void buildJson(char* buf, size_t sz) {
         // по той же причине, что и пороги выше, копии там не держим.
         (int)POWER_NIGHT_ON_HOUR,
         (int)POWER_NIGHT_OFF_HOUR,
+        powerNightOffEnabled() ? "true" : "false",
+        OTA_ENABLED ? "true" : "false",
         (unsigned long)(powerProfile(POWER_NORMAL).sensorMs / 1000UL),
         (unsigned long)(powerProfile(POWER_ECO).sensorMs / 1000UL),
         resetReasonName(),
@@ -352,6 +370,7 @@ static void wsHeartbeatWork(void*) {
 // без замка.
 void webApiBroadcast() {
     if (wsCount == 0 || !httpd) return;  // некому слать — не тратим CPU
+    if (otaRunning) return;
     char json[JSON_BUF];
     buildJson(json, sizeof(json));
     char* copy = strdup(json);
@@ -650,11 +669,184 @@ static esp_err_t handleApiPowerMode(httpd_req_t* req) {
     return sendJson(req, "200 OK", resp);
 }
 
+// Ночное гашение экрана: on=1|0.
+static esp_err_t handleApiNightMode(httpd_req_t* req) {
+    requestCount++;
+    ReqArgs args(req);
+    if (!originAcceptedLocked(req)) return sendForeignOrigin(req);
+    char val[8];
+    if (!args.get("on", val, sizeof(val)))
+        return sendJson(req, "400 Bad Request", "{\"error\":\"missing on param\"}");
+
+    char resp[80];
+    {
+        AppGuard lock;
+        powerSetNightOff(argIsTrue(val));
+        // Расписание — сразу, а не со следующей секундой: снимок ниже обязан
+        // уйти уже с тем состоянием экрана, к которому привёл тоггл.
+        applyAutoBrightness();
+        snprintf(resp, sizeof(resp),
+                 "{\"ok\":true,\"night_enabled\":%s,\"display_on\":%s}",
+                 powerNightOffEnabled() ? "true" : "false",
+                 displayIsOn() ? "true" : "false");
+        webApiBroadcast();
+    }
+    return sendJson(req, "200 OK", resp);
+}
+
 static esp_err_t handleReboot(httpd_req_t* req) {
     requestCount++;
     if (!originAcceptedLocked(req)) return sendForeignOrigin(req);
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, "Rebooting...");
+    delay(300);
+    ESP.restart();
+    return ESP_OK;
+}
+
+// ─── Обновление по Wi-Fi ──────────────────────────────────
+// Кусок — сектор флеша: столько стирается за раз.
+static const size_t OTA_CHUNK = 4096;
+// Сколько раз подряд ждать данные (по recv_wait_timeout, 5 с): браузер на
+// слабом сигнале замолкает и на несколько секунд, а оборванная загрузка не
+// должна держать сервер вечно.
+static const int OTA_RECV_TRIES = 3;
+
+// Условия на время приёма; деструктор возвращает всё как было.
+struct OtaSession {
+    UBaseType_t prio;
+
+    OtaSession() : prio(uxTaskPriorityGet(nullptr)) {
+        otaRunning = true;
+        // Приоритет — вровень с loopTask (в ядре он 1). Задача сервера важнее
+        // loop(), и пока данные идут быстрее, чем пишется флеш, она не ждала бы
+        // ничего: loop() остался бы без процессора, и через 5 с сторожевой
+        // таймер сбросил бы часы посреди записи.
+        vTaskPrioritySet(nullptr, 1);
+        AppGuard lock;
+        powerHoldRadio(true);
+    }
+    ~OtaSession() {
+        {
+            AppGuard lock;
+            powerHoldRadio(false);
+        }
+        vTaskPrioritySet(nullptr, prio);
+        // Клиенты молчали не по своей вине — их pong читать было некому.
+        const uint32_t now = millis();
+        for (WsClient& c : wsClients) c.lastSeenMs = now;
+        otaRunning = false;
+    }
+    OtaSession(const OtaSession&) = delete;
+    OtaSession& operator=(const OtaSession&) = delete;
+};
+
+// Отказ с закрытием соединения. Вернув ESP_OK, мы заставили бы сервер дочитать
+// тело до конца — больше мегабайта, которые уже никому не нужны.
+static esp_err_t otaRefuse(httpd_req_t* req, const char* status, const char* error) {
+    char resp[64];
+    snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}", error);
+    Serial.printf("[OTA] refused: %s\n", error);
+    sendJson(req, status, resp);
+    return ESP_FAIL;
+}
+
+// Принять тело запроса во второй слот. nullptr — записано, проверено и выбрано
+// для загрузки; иначе причина, а работать остаётся прежняя прошивка: слот
+// переключает только последний шаг.
+static const char* otaReceive(httpd_req_t* req, const esp_partition_t* slot) {
+    std::unique_ptr<uint8_t[]> buf(new (std::nothrow) uint8_t[OTA_CHUNK]);
+    if (!buf) return "memory";
+
+    esp_ota_handle_t ota = 0;
+    bool   begun = false;
+    size_t left  = req->content_len;
+    while (left > 0) {
+        const size_t want = left < OTA_CHUNK ? left : OTA_CHUNK;
+        size_t got   = 0;
+        int    tries = 0;
+        while (got < want) {
+            int r = httpd_req_recv(req, (char*)buf.get() + got, want - got);
+            if (r == HTTPD_SOCK_ERR_TIMEOUT && ++tries < OTA_RECV_TRIES) continue;
+            if (r <= 0) {
+                if (begun) esp_ota_abort(ota);
+                return "interrupted";
+            }
+            tries = 0;
+            got += (size_t)r;
+        }
+
+        if (!begun) {
+            if (!otaImageLooksRight(buf.get(), got)) return "not_firmware";
+            // Стираем по мере записи, а не весь слот разом: сплошное стирание —
+            // это секунды подряд, и браузер счёл бы соединение зависшим.
+            if (esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK)
+                return "flash";
+            begun = true;
+        }
+        if (esp_ota_write(ota, buf.get(), got) != ESP_OK) {
+            esp_ota_abort(ota);
+            return "flash";
+        }
+        left -= got;
+    }
+
+    // Контрольная сумма всего образа: битый файл дальше не проходит.
+    if (esp_ota_end(ota) != ESP_OK)                return "corrupted";
+    if (esp_ota_set_boot_partition(slot) != ESP_OK) return "flash";
+    return nullptr;
+}
+
+// Тело — сам firmware.bin, без multipart: разбирать его незачем, а curl и
+// браузер умеют слать файл как есть. Пароль — в заголовке X-OTA-Password.
+//
+// Пустое тело — вопрос «примешь?»: те же проверки без записи. Дашборд задаёт
+// его перед отправкой, иначе опечатка в пароле выяснялась бы, когда соединение
+// закроется посреди загрузки, и браузер показал бы обрыв сети вместо причины.
+static esp_err_t handleApiUpdate(httpd_req_t* req) {
+    requestCount++;
+    if (!originAcceptedLocked(req)) {
+        sendForeignOrigin(req);
+        return ESP_FAIL;                // тело не читаем, как и в otaRefuse()
+    }
+    if (!OTA_ENABLED) return otaRefuse(req, "403 Forbidden", "disabled");
+
+    char pass[OTA_PASS_BUF];
+    if (httpd_req_get_hdr_value_str(req, "X-OTA-Password", pass, sizeof(pass)) != ESP_OK
+        || !otaPasswordOk(OTA_PASSWORD, pass)) {
+        delay(1000);                    // перебор — не быстрее попытки в секунду
+        return otaRefuse(req, "403 Forbidden", "password");
+    }
+
+    bool battOk;
+    {
+        AppGuard lock;
+        battOk = otaBatteryOk(battery.percent, battery.valid, OTA_MIN_BATTERY_PCT);
+    }
+    if (!battOk) return otaRefuse(req, "409 Conflict", "battery");
+
+    const esp_partition_t* slot = esp_ota_get_next_update_partition(nullptr);
+    if (!slot) return otaRefuse(req, "500 Internal Server Error", "no_slot");
+    if (req->content_len > slot->size)
+        return otaRefuse(req, "413 Content Too Large", "too_big");
+
+    if (req->content_len == 0) {
+        char resp[48];
+        snprintf(resp, sizeof(resp), "{\"ok\":true,\"max_size\":%lu}",
+                 (unsigned long)slot->size);
+        return sendJson(req, "200 OK", resp);
+    }
+
+    Serial.printf("[OTA] %u bytes -> %s\n", (unsigned)req->content_len, slot->label);
+    const char* error;
+    {
+        OtaSession session;
+        error = otaReceive(req, slot);
+    }
+    if (error) return otaRefuse(req, "400 Bad Request", error);
+
+    Serial.println("[OTA] done, rebooting");
+    sendJson(req, "200 OK", "{\"ok\":true}");
     delay(300);
     ESP.restart();
     return ESP_OK;
@@ -807,7 +999,7 @@ void webApiBegin() {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_open_sockets = HTTPD_MAX_SOCKETS;
     cfg.lru_purge_enable = true;
-    cfg.max_uri_handlers = 12;      // 10 маршрутов + запас
+    cfg.max_uri_handlers = 14;      // 12 маршрутов + запас
     // 4 КБ по умолчанию мало: снимок (JSON_BUF) собирается на стеке
     // обработчика, а snprintf с плавающей точкой сам просит ещё около
     // килобайта.
@@ -828,7 +1020,9 @@ void webApiBegin() {
     route("/api/brightness", HTTP_POST, handleApiBrightness);
     route("/api/power",      HTTP_POST, handleApiPower);
     route("/api/powermode",  HTTP_POST, handleApiPowerMode);
+    route("/api/nightmode",  HTTP_POST, handleApiNightMode);
     route("/api/reboot",     HTTP_POST, handleReboot);
+    route("/api/update",     HTTP_POST, handleApiUpdate);
     route("/ws",             HTTP_GET,  handleWs, true);
     httpd_register_err_handler(httpd, HTTPD_404_NOT_FOUND, handleNotFound);
 
@@ -842,8 +1036,11 @@ void webApiLoop() {
     static uint32_t lastPing = 0;
     const uint32_t now = millis();
     if (wsCount == 0 || !httpd || now - lastPing < WS_PING_INTERVAL_MS) return;
+    if (otaRunning) return;
     lastPing = now;
     httpd_queue_work(httpd, wsHeartbeatWork, nullptr);
 }
+
+bool webApiRunning() { return httpd != nullptr; }
 
 uint8_t webApiClientCount() { return (uint8_t)wsCount.load(); }
